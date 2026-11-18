@@ -6022,8 +6022,10 @@ dependencies = [
 name = "uit-portal"
 version = "0.1.0"
 dependencies = [
+ "anyhow",
  "gpui",
  "reqwest",
+ "rust-embed",
  "tokio",
 ]
 
