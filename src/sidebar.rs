@@ -1,10 +1,12 @@
 use gpui::{
-    BoxShadow, Context, IntoElement, MouseButton, Render, SharedString, Window, div, prelude::*,
-    px, rgb, rgba,
+    BoxShadow, Context, IntoElement, MouseButton, Render, SharedString, Window,
+    WindowControlArea, div, prelude::*, px, rgb, rgba,
 };
 
 use crate::nav::dashboard::dashboard;
 use crate::tabs::{SECTIONS, Tab};
+
+const SIDEBAR_WIDTH: f32 = 240.0;
 
 #[derive(Default)]
 pub struct SidebarApp {
@@ -12,6 +14,112 @@ pub struct SidebarApp {
 }
 
 impl SidebarApp {
+    fn titlebar_button(
+        area: WindowControlArea,
+        content: impl IntoElement,
+        hover_color: u32,
+    ) -> impl IntoElement {
+        div()
+            .w(px(46.0))
+            .h_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .window_control_area(area)
+            .hover(move |style| style.bg(rgb(hover_color)))
+            .child(content)
+    }
+
+    fn titlebar(&self, maximized: bool) -> impl IntoElement {
+        let title_color = rgb(0xe4f0f4);
+        let icon_color = rgb(0xb7d4df);
+
+        div()
+            .w_full()
+            .h(px(40.0))
+            .flex()
+            .items_center()
+            .bg(rgb(0x101a2a))
+            .border_b_1()
+            .border_color(rgb(0x0d3d52))
+            .font_family("Be Vietnam Pro")
+            .child(
+                div()
+                    .w(px(SIDEBAR_WIDTH))
+                    .h_full()
+                    .window_control_area(WindowControlArea::Drag),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h_full()
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .gap(px(9.0))
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(
+                        div()
+                            .text_size(px(13.0))
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(title_color)
+                            .child("UIT-P Client"),
+                    ),
+            )
+            .child(Self::titlebar_button(
+                WindowControlArea::Min,
+                div().w(px(10.0)).h(px(1.0)).bg(icon_color),
+                0x26374a,
+            ))
+            .child(Self::titlebar_button(
+                WindowControlArea::Max,
+                if maximized {
+                    div()
+                        .relative()
+                        .w(px(14.0))
+                        .h(px(14.0))
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(1.0))
+                                .left(px(4.0))
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .border_1()
+                                .border_color(icon_color)
+                                .bg(rgb(0x101a2a)),
+                        )
+                        .child(
+                            div()
+                                .absolute()
+                                .top(px(4.0))
+                                .left(px(1.0))
+                                .w(px(9.0))
+                                .h(px(9.0))
+                                .border_1()
+                                .border_color(icon_color),
+                        )
+                        .into_any_element()
+                } else {
+                    div()
+                        .w(px(11.0))
+                        .h(px(11.0))
+                        .border_1()
+                        .border_color(icon_color)
+                        .into_any_element()
+                },
+                0x26374a,
+            ))
+            .child(Self::titlebar_button(
+                WindowControlArea::Close,
+                div()
+                    .text_size(px(19.0))
+                    .text_color(title_color)
+                    .child("×"),
+                0xc42b3b,
+            ))
+    }
+
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.active_tab = tab;
         cx.notify();
@@ -55,17 +163,22 @@ impl SidebarApp {
 }
 
 impl Render for SidebarApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .relative()
             .size_full()
+            .flex()
+            .flex_col()
+            .child(self.titlebar(window.is_maximized()))
             .child(
                 div()
+                    .relative()
+                    .flex_1()
                     .flex()
                     .flex_row()
-                    .size_full()
+                    .w_full()
                     .bg(rgb(0x0c1322))
-                    .child(div().w(px(240.0)))
+                    .child(div().w(px(SIDEBAR_WIDTH)))
                     .child(
                         div()
                             .flex_1()
@@ -92,7 +205,7 @@ impl Render for SidebarApp {
                     .absolute()
                     .top_0()
                     .left_0()
-                    .w(px(240.0))
+                    .w(px(SIDEBAR_WIDTH))
                     .h_full()
                     .flex()
                     .flex_col()

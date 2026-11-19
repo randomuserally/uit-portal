@@ -60,7 +60,8 @@ fn main() {
             cx.open_window(
                 WindowOptions {
                     titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("Cổng thông tin UIT".into()),
+                        title: Some("UIT-P Client".into()),
+                        appears_transparent: true,
                         ..Default::default()
                     }),
                     ..Default::default()
