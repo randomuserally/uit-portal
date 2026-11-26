@@ -5,8 +5,8 @@ mod nav;
 mod sidebar;
 mod tabs;
 
-use anyhow::anyhow;
 use crate::sidebar::SidebarApp;
+use anyhow::anyhow;
 use gpui::{App, AppContext, Application, AssetSource, Result, SharedString, WindowOptions};
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
@@ -34,41 +34,38 @@ impl AssetSource for Assets {
 }
 
 fn main() {
-    Application::new()
-        .with_assets(Assets)
-        .run(|cx: &mut App| {
-            // Load fonts from the embedded Assets struct
-            let font_paths = [
-                "fonts/BeVietnamPro-Regular.ttf",
-                "fonts/BeVietnamPro-Bold.ttf",
-                "fonts/BeVietnamPro-Medium.ttf",
-            ];
+    Application::new().with_assets(Assets).run(|cx: &mut App| {
+        // Load fonts from the embedded Assets struct
+        let font_paths = [
+            "fonts/BeVietnamPro-Regular.ttf",
+            "fonts/BeVietnamPro-Bold.ttf",
+            "fonts/BeVietnamPro-Medium.ttf",
+        ];
 
-            let fonts: Vec<Cow<'static, [u8]>> = font_paths
-                .iter()
-                .map(|path| {
-                    Assets::get(path)
-                        .unwrap_or_else(|| panic!("missing font: {}", path))
-                        .data
-                })
-                .collect();
+        let fonts: Vec<Cow<'static, [u8]>> = font_paths
+            .iter()
+            .map(|path| {
+                Assets::get(path)
+                    .unwrap_or_else(|| panic!("missing font: {}", path))
+                    .data
+            })
+            .collect();
 
-            cx.text_system()
-                .add_fonts(fonts)
-                .expect("failed to load fonts");
+        cx.text_system()
+            .add_fonts(fonts)
+            .expect("failed to load fonts");
 
-            cx.open_window(
-                WindowOptions {
-                    titlebar: Some(gpui::TitlebarOptions {
-                        title: Some("UIT-P Client".into()),
-                        appears_transparent: true,
-                        ..Default::default()
-                    }),
+        cx.open_window(
+            WindowOptions {
+                titlebar: Some(gpui::TitlebarOptions {
+                    title: Some("UIT-P Client".into()),
+                    appears_transparent: true,
                     ..Default::default()
-                },
-
-                |_, cx| cx.new(|_| SidebarApp::default()),
-            )
-            .unwrap();
-        });
+                }),
+                ..Default::default()
+            },
+            |_, cx| cx.new(SidebarApp::new),
+        )
+        .unwrap();
+    });
 }

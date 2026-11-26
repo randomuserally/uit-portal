@@ -7,23 +7,21 @@ const PANEL_BORDER: u32 = 0x0d3d52;
 
 // scrollable dashboard page
 
-pub fn dashboard() -> impl IntoElement {
+pub fn dashboard(narrow: bool) -> impl IntoElement {
     div()
         .id("dashboard-scroll")
-        .size_full()
+        .w_full()
         .flex()
         .flex_col()
-        .overflow_y_scroll()
         .gap(px(18.0))
         .font_family("Be Vietnam Pro")
         .text_color(rgb(0xffffff))
-        .child("Trang chủ")
         .child(
             div()
                 .flex()
-                .items_center()
-                .justify_between()
-                .p(px(26.0))
+                .when(narrow, |this| this.flex_col().items_start().gap(px(18.0)))
+                .when(!narrow, |this| this.items_center().justify_between())
+                .p(px(if narrow { 18.0 } else { 26.0 }))
                 .bg(rgb(PANEL_COLOR))
                 .border_1()
                 .border_color(rgb(PANEL_BORDER))
@@ -32,7 +30,8 @@ pub fn dashboard() -> impl IntoElement {
                     div()
                         .flex()
                         .items_center()
-                        .gap(px(28.0))
+                        .gap(px(if narrow { 18.0 } else { 28.0 }))
+                        .when(narrow, |this| this.w_full())
                         .child(
                             div()
                                 .w(px(100.0))
@@ -57,7 +56,7 @@ pub fn dashboard() -> impl IntoElement {
                                 ),
                         )
                         .child(
-                            div().w(px(420.0)).flex().flex_col().child(
+                            div().flex_1().flex().flex_col().child(
                                 div()
                                     .child(
                                         div()
@@ -80,8 +79,8 @@ pub fn dashboard() -> impl IntoElement {
                     div()
                         .text_size(px(16.0))
                         .font_weight(gpui::FontWeight::BOLD)
-                        .w(px(265.0))
-                        .h(px(115.0))
+                        .when(narrow, |this| this.w_full().h(px(90.0)))
+                        .when(!narrow, |this| this.w(px(265.0)).h(px(115.0)))
                         .flex()
                         .flex_col()
                         .justify_center()
@@ -94,7 +93,7 @@ pub fn dashboard() -> impl IntoElement {
         .child(
             div()
                 .grid()
-                .grid_cols(4)
+                .grid_cols(if narrow { 2 } else { 4 })
                 .gap(px(12.0))
                 .text_color(rgba(0xffffffa3))
                 .text_size(px(12.0))
@@ -202,13 +201,14 @@ pub fn dashboard() -> impl IntoElement {
         .child(
             div()
                 .grid()
-                .grid_cols(6)
+                .grid_cols(if narrow { 1 } else { 6 })
                 .gap(px(12.0))
                 .text_color(rgba(0xffffff))
                 .text_size(px(12.0))
                 .child(
                     div()
                         .col_span(4)
+                        .when(narrow, |this| this.col_span_full())
                         .p(px(26.0))
                         .bg(rgb(PANEL_COLOR))
                         .text_size(px(16.0))
@@ -229,6 +229,7 @@ pub fn dashboard() -> impl IntoElement {
                 .child(
                     div()
                         .col_span(2)
+                        .when(narrow, |this| this.col_span_full())
                         .p(px(26.0))
                         .bg(rgb(PANEL_COLOR))
                         .border_1()

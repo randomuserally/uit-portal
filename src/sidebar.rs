@@ -1,19 +1,56 @@
+use std::time::Duration;
+
+use chrono::{Local, Timelike};
 use gpui::{
-    BoxShadow, Context, IntoElement, MouseButton, Render, SharedString, Window,
-    WindowControlArea, div, prelude::*, px, rgb, rgba,
+    BoxShadow, Context, IntoElement, MouseButton, Render, SharedString, Window, WindowControlArea,
+    div, prelude::*, px, rgb, rgba,
 };
 
 use crate::nav::dashboard::dashboard;
+use crate::nav::profile::profile;
 use crate::tabs::{SECTIONS, Tab};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
+const SIDEBAR_BREAKPOINT: f32 = 900.0;
 
 #[derive(Default)]
 pub struct SidebarApp {
     active_tab: Tab,
+    current_time: String,
+    sidebar_open: bool,
 }
 
 impl SidebarApp {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let app = Self {
+            current_time: Local::now().format("%H:%M").to_string(),
+            ..Default::default()
+        };
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let seconds_until_next_minute = 60 - Local::now().second();
+                cx.background_executor()
+                    .timer(Duration::from_secs(u64::from(seconds_until_next_minute)))
+                    .await;
+
+                let current_time = Local::now().format("%H:%M").to_string();
+                if this
+                    .update(cx, |this, cx| {
+                        this.current_time = current_time;
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        app
+    }
+
     fn titlebar_button(
         area: WindowControlArea,
         content: impl IntoElement,
@@ -30,30 +67,54 @@ impl SidebarApp {
             .child(content)
     }
 
-    fn titlebar(&self, maximized: bool) -> impl IntoElement {
+    fn titlebar(
+        &self,
+        maximized: bool,
+        sidebar_detached: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let title_color = rgb(0xe4f0f4);
         let icon_color = rgb(0xb7d4df);
 
         div()
             .w_full()
             .h(px(40.0))
+            .flex_shrink_0()
             .flex()
             .items_center()
             .bg(rgb(0x101a2a))
             .border_b_1()
             .border_color(rgb(0x0d3d52))
             .font_family("Be Vietnam Pro")
-            .child(
-                div()
-                    .w(px(SIDEBAR_WIDTH))
-                    .h_full()
-                    .window_control_area(WindowControlArea::Drag),
-            )
+            .when(sidebar_detached, |this| {
+                this.child(
+                    div()
+                        .w(px(46.0))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(rgb(0x26374a)))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, _, cx| {
+                                this.sidebar_open = !this.sidebar_open;
+                                cx.notify();
+                            }),
+                        )
+                        .child(
+                            div().flex().flex_col().gap(px(3.0)).children(
+                                (0..3).map(|_| div().w(px(15.0)).h(px(1.5)).bg(icon_color)),
+                            ),
+                        ),
+                )
+            })
             .child(
                 div()
                     .flex_1()
                     .h_full()
-                    .px(px(14.0))
+                    .px(px(8.0))
                     .flex()
                     .items_center()
                     .gap(px(9.0))
@@ -63,8 +124,20 @@ impl SidebarApp {
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(title_color)
-                            .child("UIT-P Client"),
+                            .child(self.active_tab.label()),
                     ),
+            )
+            .child(
+                div()
+                    .h_full()
+                    .px(px(14.0))
+                    .flex()
+                    .items_center()
+                    .text_size(px(13.0))
+                    .text_color(icon_color)
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .window_control_area(WindowControlArea::Drag)
+                    .child(self.current_time.clone()),
             )
             .child(Self::titlebar_button(
                 WindowControlArea::Min,
@@ -112,10 +185,7 @@ impl SidebarApp {
             ))
             .child(Self::titlebar_button(
                 WindowControlArea::Close,
-                div()
-                    .text_size(px(19.0))
-                    .text_color(title_color)
-                    .child("×"),
+                div().text_size(px(19.0)).text_color(title_color).child("×"),
                 0xc42b3b,
             ))
     }
@@ -160,91 +230,129 @@ impl SidebarApp {
             .child(tab.label())
             .into_any_element()
     }
+
+    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .w(px(SIDEBAR_WIDTH))
+            .h_full()
+            .flex_shrink_0()
+            .flex()
+            .flex_col()
+            .bg(rgb(0x0c1322))
+            .border_r_1()
+            .border_color(rgb(0x0d3d52))
+            .shadow(vec![BoxShadow {
+                color: rgba(0x00000040).into(),
+                offset: gpui::point(px(4.0), px(0.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+            }])
+            .child(
+                div()
+                    .id("sidebar-scroll")
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .children(SECTIONS.iter().map(|(header, tabs)| {
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(2.0))
+                            .mt(px(12.0))
+                            .child(
+                                div()
+                                    .px(px(12.0))
+                                    .pb(px(4.0))
+                                    .text_size(px(11.0))
+                                    .text_color(rgb(0xb7d4df))
+                                    .child(*header),
+                            )
+                            .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
+                    })),
+            )
+            .into_any_element()
+    }
 }
 
 impl Render for SidebarApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        div()
-            .relative()
-            .size_full()
-            .flex()
-            .flex_col()
-            .child(self.titlebar(window.is_maximized()))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .flex()
-                    .flex_row()
+        let viewport_width = window.viewport_size().width;
+        let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+        let dashboard_narrow = viewport_width < px(1150.0);
+
+        let content = div()
+            .id("main-content-scroll")
+            .flex_1()
+            .flex_shrink()
+            .overflow_y_scroll()
+            .px(px(24.0))
+            .py(px(24.0))
+            .text_size(px(22.0))
+            .text_color(rgb(0x123044))
+            .child(match self.active_tab {
+                Tab::TrangChu => dashboard(dashboard_narrow).into_any_element(),
+                Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
+                tab => div()
                     .w_full()
-                    .bg(rgb(0x0c1322))
-                    .child(div().w(px(SIDEBAR_WIDTH)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .h_full()
-                            .p(px(24.0))
-                            .text_size(px(22.0))
-                            .text_color(rgb(0x123044))
-                            .child(if self.active_tab == Tab::TrangChu {
-                                dashboard().into_any_element()
-                            } else {
-                                div()
-                                    .size_full()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .text_size(px(24.0))
-                                    .child(self.active_tab.label())
-                                    .into_any_element()
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .w(px(SIDEBAR_WIDTH))
-                    .h_full()
                     .flex()
-                    .flex_col()
-                    .bg(rgb(0x0c1322))
-                    .border_r_1()
-                    .border_color(rgb(0x0d3d52))
-                    .shadow(vec![BoxShadow {
-                        color: rgba(0x00000040).into(),
-                        offset: gpui::point(px(4.0), px(0.0)),
-                        blur_radius: px(12.0),
-                        spread_radius: px(0.0),
-                    }])
-                    .child(
-                        div()
-                            .id("sidebar-scroll")
-                            .flex_1()
-                            .overflow_y_scroll()
-                            .px(px(12.0))
-                            .py(px(8.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .children(SECTIONS.iter().map(|(header, tabs)| {
+                    .items_center()
+                    .justify_center()
+                    .text_size(px(24.0))
+                    .child(tab.label())
+                    .into_any_element(),
+            });
+
+        if sidebar_detached {
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_col()
+                .bg(rgb(0x0c1322))
+                .child(self.titlebar(window.is_maximized(), true, cx))
+                .child(
+                    div()
+                        .relative()
+                        .flex_1()
+                        .flex()
+                        .flex_row()
+                        .w_full()
+                        .bg(rgb(0x0c1322))
+                        .child(content)
+                        .when(self.sidebar_open, |this| {
+                            this.child(
                                 div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .mt(px(12.0))
-                                    .child(
-                                        div()
-                                            .px(px(12.0))
-                                            .pb(px(4.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(0xb7d4df))
-                                            .child(*header),
-                                    )
-                                    .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
-                            })),
-                    ),
-            )
+                                    .absolute()
+                                    .top_0()
+                                    .left_0()
+                                    .h_full()
+                                    .child(self.sidebar(cx)),
+                            )
+                        }),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .relative()
+                .size_full()
+                .flex()
+                .flex_row()
+                .bg(rgb(0x0c1322))
+                .child(self.sidebar(cx))
+                .child(
+                    div()
+                        .flex_1()
+                        .h_full()
+                        .flex()
+                        .flex_col()
+                        .child(self.titlebar(window.is_maximized(), false, cx))
+                        .child(content),
+                )
+                .into_any_element()
+        }
     }
 }
