@@ -2,8 +2,9 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use gpui::{
-    BoxShadow, Context, IntoElement, MouseButton, Render, SharedString, Window, WindowControlArea,
-    div, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, BoxShadow, Context, IntoElement, MouseButton, Pixels, Render,
+    ScrollHandle, ScrollWheelEvent, SharedString, Window, WindowControlArea, div, ease_in_out,
+    point, prelude::*, px, rgb, rgba,
 };
 
 use crate::nav::dashboard::dashboard;
@@ -12,12 +13,19 @@ use crate::tabs::{SECTIONS, Tab};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
 const SIDEBAR_BREAKPOINT: f32 = 900.0;
+const SIDEBAR_ANIMATION_DURATION: Duration = Duration::from_millis(280);
+const SIDEBAR_CLOSE_DELAY: Duration = Duration::from_millis(320);
 
 #[derive(Default)]
 pub struct SidebarApp {
     active_tab: Tab,
     current_time: String,
     sidebar_open: bool,
+    sidebar_visible: bool,
+    sidebar_animation_id: u64,
+    sidebar_scroll: ScrollHandle,
+    sidebar_scroll_target: Pixels,
+    sidebar_scroll_animating: bool,
 }
 
 impl SidebarApp {
@@ -100,6 +108,32 @@ impl SidebarApp {
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
                                 this.sidebar_open = !this.sidebar_open;
+                                this.sidebar_visible = true;
+                                this.sidebar_animation_id =
+                                    this.sidebar_animation_id.wrapping_add(1);
+
+                                if !this.sidebar_open {
+                                    let animation_id = this.sidebar_animation_id;
+                                    cx.spawn(async move |this, cx| {
+                                        cx.background_executor().timer(SIDEBAR_CLOSE_DELAY).await;
+
+                                        if this
+                                            .update(cx, |this, cx| {
+                                                if !this.sidebar_open
+                                                    && this.sidebar_animation_id == animation_id
+                                                {
+                                                    this.sidebar_visible = false;
+                                                    cx.notify();
+                                                }
+                                            })
+                                            .is_err()
+                                        {
+                                            return;
+                                        }
+                                    })
+                                    .detach();
+                                }
+
                                 cx.notify();
                             }),
                         )
@@ -252,6 +286,74 @@ impl SidebarApp {
                     .id("sidebar-scroll")
                     .flex_1()
                     .overflow_y_scroll()
+                    .track_scroll(&self.sidebar_scroll)
+                    .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
+                        let delta = event.delta.pixel_delta(window.line_height());
+                        let delta_y = if delta.y == px(0.0) { delta.x } else { delta.y };
+
+                        if delta_y == px(0.0) {
+                            return;
+                        }
+
+                        let current_offset = this.sidebar_scroll.offset().y;
+                        let target_offset = if this.sidebar_scroll_animating {
+                            this.sidebar_scroll_target
+                        } else {
+                            current_offset
+                        };
+                        let max_offset = this.sidebar_scroll.max_offset().height;
+                        let next_target = (target_offset + delta_y).clamp(-max_offset, px(0.0));
+                        if next_target == target_offset {
+                            return;
+                        }
+
+                        cx.stop_propagation();
+                        this.sidebar_scroll_target = next_target;
+                        if !this.sidebar_scroll_animating {
+                            this.sidebar_scroll_animating = true;
+                            cx.spawn(async move |this, cx| {
+                                loop {
+                                    cx.background_executor()
+                                        .timer(Duration::from_millis(16))
+                                        .await;
+
+                                    let finished = match this.update(cx, |this, cx| {
+                                        let current_offset = this.sidebar_scroll.offset();
+                                        let target = this.sidebar_scroll_target.clamp(
+                                            -this.sidebar_scroll.max_offset().height,
+                                            px(0.0),
+                                        );
+                                        this.sidebar_scroll_target = target;
+                                        let distance = target - current_offset.y;
+                                        let next_y = if distance.abs() <= px(0.5) {
+                                            target
+                                        } else {
+                                            current_offset.y + distance * 0.22
+                                        };
+
+                                        this.sidebar_scroll
+                                            .set_offset(point(current_offset.x, next_y));
+                                        cx.notify();
+
+                                        if next_y == target {
+                                            this.sidebar_scroll_animating = false;
+                                            true
+                                        } else {
+                                            false
+                                        }
+                                    }) {
+                                        Ok(finished) => finished,
+                                        Err(_) => break,
+                                    };
+
+                                    if finished {
+                                        break;
+                                    }
+                                }
+                            })
+                            .detach();
+                        }
+                    }))
                     .px(px(12.0))
                     .py(px(8.0))
                     .flex()
@@ -323,14 +425,33 @@ impl Render for SidebarApp {
                         .w_full()
                         .bg(rgb(0x0c1322))
                         .child(content)
-                        .when(self.sidebar_open, |this| {
+                        .when(self.sidebar_visible, |this| {
+                            let animation_id = self.sidebar_animation_id;
+                            let opening = self.sidebar_open;
+
                             this.child(
                                 div()
                                     .absolute()
                                     .top_0()
-                                    .left_0()
+                                    .left(px(if opening { -SIDEBAR_WIDTH } else { 0.0 }))
                                     .h_full()
-                                    .child(self.sidebar(cx)),
+                                    .child(self.sidebar(cx))
+                                    .with_animation(
+                                        SharedString::from(format!(
+                                            "sidebar-slide-{}",
+                                            animation_id
+                                        )),
+                                        Animation::new(SIDEBAR_ANIMATION_DURATION)
+                                            .with_easing(ease_in_out),
+                                        move |panel, progress| {
+                                            let left = if opening {
+                                                -SIDEBAR_WIDTH * (1.0 - progress)
+                                            } else {
+                                                -SIDEBAR_WIDTH * progress
+                                            };
+                                            panel.left(px(left))
+                                        },
+                                    ),
                             )
                         }),
                 )

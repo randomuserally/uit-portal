@@ -1,6 +1,7 @@
 use std::path::PathBuf;
+use std::time::Duration;
 
-use gpui::{IntoElement, div, img, prelude::*, px, rgb};
+use gpui::{Animation, AnimationExt, IntoElement, div, ease_out_quint, img, prelude::*, px, rgb};
 
 const PANEL_COLOR: u32 = 0x0f1420;
 const PANEL_BORDER: u32 = 0x0d3d52;
@@ -64,5 +65,10 @@ pub fn profile(narrow: bool) -> impl IntoElement {
                             ),
                         ),
                 ),
+        )
+        .with_animation(
+            "profile-card-enter",
+            Animation::new(Duration::from_millis(400)).with_easing(ease_out_quint()),
+            |card, progress| card.opacity(progress),
         )
 }
