@@ -5,8 +5,11 @@ edition = "2024"
 
 [dependencies]
 gpui = "0.2.2"
-reqwest = { version = "0.13.5", features = ["json", "cookies"] }
+reqwest = { version = "0.13.5", features = ["cookies", "form", "rustls"] }
 tokio = { version = "1.54.1", features = ["full"] }
 rust-embed = "8"
 anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
+scraper = "0.22"
+url = "2"
+rpassword = "7"
