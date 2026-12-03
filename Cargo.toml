@@ -12,4 +12,4 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 scraper = "0.22"
 url = "2"
-rpassword = "7"
+keyring = { version = "3", features = ["windows-native"] }

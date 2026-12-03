@@ -2,12 +2,13 @@ use std::time::Duration;
 
 use chrono::{Local, Timelike};
 use gpui::{
-    Animation, AnimationExt, BoxShadow, Context, IntoElement, MouseButton, Pixels, Render,
+    Animation, AnimationExt, BoxShadow, Context, Entity, IntoElement, MouseButton, Pixels, Render,
     ScrollHandle, ScrollWheelEvent, SharedString, Window, WindowControlArea, div, ease_in_out,
     point, prelude::*, px, rgb, rgba,
 };
 
 use crate::nav::dashboard::dashboard;
+use crate::nav::login::LoginPage;
 use crate::nav::profile::profile;
 use crate::tabs::{SECTIONS, Tab};
 
@@ -15,9 +16,22 @@ const SIDEBAR_WIDTH: f32 = 240.0;
 const SIDEBAR_BREAKPOINT: f32 = 900.0;
 const SIDEBAR_ANIMATION_DURATION: Duration = Duration::from_millis(280);
 const SIDEBAR_CLOSE_DELAY: Duration = Duration::from_millis(320);
+const LOGIN_SUCCESS_NOTICE_DURATION: Duration = Duration::from_secs(1);
+const AUTH_TRANSITION_DURATION: Duration = Duration::from_millis(100);
 
-#[derive(Default)]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum AuthTransition {
+    Login,
+    LoginSuccessNotice,
+    FadingOutLogin,
+    FadingInDashboard,
+    Dashboard,
+}
+
 pub struct SidebarApp {
+    login_page: Entity<LoginPage>,
+    auth_transition: AuthTransition,
+    auth_transition_id: u64,
     active_tab: Tab,
     current_time: String,
     sidebar_open: bool,
@@ -30,9 +44,93 @@ pub struct SidebarApp {
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let login_page = cx.new(LoginPage::new);
+        cx.observe(&login_page, |this, login_page, cx| {
+            let page = login_page.read(cx);
+            if page.is_ready()
+                && page.is_authenticated()
+                && this.auth_transition == AuthTransition::Login
+            {
+                this.auth_transition = AuthTransition::LoginSuccessNotice;
+                this.auth_transition_id = this.auth_transition_id.wrapping_add(1);
+                let transition_id = this.auth_transition_id;
+                cx.spawn(async move |this, cx| {
+                    cx.background_executor()
+                        .timer(LOGIN_SUCCESS_NOTICE_DURATION)
+                        .await;
+
+                    let should_continue = this
+                        .update(cx, |this, cx| {
+                            if this.auth_transition_id != transition_id
+                                || this.auth_transition != AuthTransition::LoginSuccessNotice
+                            {
+                                return false;
+                            }
+                            this.auth_transition = AuthTransition::FadingOutLogin;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !should_continue {
+                        return;
+                    }
+
+                    cx.background_executor()
+                        .timer(AUTH_TRANSITION_DURATION)
+                        .await;
+
+                    let should_continue = this
+                        .update(cx, |this, cx| {
+                            if this.auth_transition_id != transition_id
+                                || this.auth_transition != AuthTransition::FadingOutLogin
+                            {
+                                return false;
+                            }
+                            this.auth_transition = AuthTransition::FadingInDashboard;
+                            cx.notify();
+                            true
+                        })
+                        .unwrap_or(false);
+                    if !should_continue {
+                        return;
+                    }
+
+                    cx.background_executor()
+                        .timer(AUTH_TRANSITION_DURATION)
+                        .await;
+                    let _ = this.update(cx, |this, cx| {
+                        if this.auth_transition_id == transition_id
+                            && this.auth_transition == AuthTransition::FadingInDashboard
+                        {
+                            this.auth_transition = AuthTransition::Dashboard;
+                            cx.notify();
+                        }
+                    });
+                })
+                .detach();
+            } else if page.is_ready()
+                && !page.is_authenticated()
+                && this.auth_transition != AuthTransition::Login
+            {
+                this.auth_transition_id = this.auth_transition_id.wrapping_add(1);
+                this.auth_transition = AuthTransition::Login;
+            }
+            cx.notify();
+        })
+        .detach();
+
         let app = Self {
             current_time: Local::now().format("%H:%M").to_string(),
-            ..Default::default()
+            login_page,
+            auth_transition: AuthTransition::Login,
+            auth_transition_id: 0,
+            active_tab: Tab::default(),
+            sidebar_open: false,
+            sidebar_visible: false,
+            sidebar_animation_id: 0,
+            sidebar_scroll: ScrollHandle::new(),
+            sidebar_scroll_target: px(0.0),
+            sidebar_scroll_animating: false,
         };
 
         cx.spawn(async move |this, cx| {
@@ -163,6 +261,28 @@ impl SidebarApp {
             )
             .child(
                 div()
+                    .id("titlebar-logout")
+                    .px(px(10.0))
+                    .py(px(4.0))
+                    .mr(px(4.0))
+                    .rounded(px(5.0))
+                    .border_1()
+                    .border_color(rgb(0x1f3149))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(icon_color)
+                    .cursor_pointer()
+                    .hover(move |style| style.bg(rgb(0x26374a)).text_color(title_color))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.logout(cx);
+                        }),
+                    )
+                    .child("Đăng xuất"),
+            )
+            .child(
+                div()
                     .h_full()
                     .px(px(14.0))
                     .flex()
@@ -226,6 +346,15 @@ impl SidebarApp {
 
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.active_tab = tab;
+        cx.notify();
+    }
+
+    fn logout(&mut self, cx: &mut Context<Self>) {
+        self.sidebar_open = false;
+        self.sidebar_visible = false;
+        self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
+        self.auth_transition = AuthTransition::Login;
+        self.login_page.update(cx, |page, cx| page.logout(cx));
         cx.notify();
     }
 
@@ -382,6 +511,67 @@ impl SidebarApp {
 
 impl Render for SidebarApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (auth_ready, authenticated, student_name) = {
+            let login_page = self.login_page.read(cx);
+            (
+                login_page.is_ready(),
+                login_page.is_authenticated(),
+                login_page.student_name().to_owned(),
+            )
+        };
+        if !auth_ready
+            || !authenticated
+            || matches!(
+                self.auth_transition,
+                AuthTransition::Login
+                    | AuthTransition::LoginSuccessNotice
+                    | AuthTransition::FadingOutLogin
+            )
+        {
+            let login = self.login_page.clone().into_any_element();
+            if self.auth_transition == AuthTransition::LoginSuccessNotice {
+                return div()
+                    .relative()
+                    .size_full()
+                    .child(login)
+                    .child(
+                        div()
+                            .absolute()
+                            .top(px(20.0))
+                            .left_0()
+                            .right_0()
+                            .flex()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .px(px(20.0))
+                                    .py(px(11.0))
+                                    .rounded(px(8.0))
+                                    .bg(rgb(0x123a2a))
+                                    .border_1()
+                                    .border_color(rgb(0x2d8a5e))
+                                    .text_color(rgb(0xd8ffe9))
+                                    .text_size(px(14.0))
+                                    .font_family("Be Vietnam Pro")
+                                    .child("Đăng nhập thành công!"),
+                            ),
+                    )
+                    .into_any_element();
+            }
+            if self.auth_transition == AuthTransition::FadingOutLogin {
+                return div()
+                    .size_full()
+                    .child(login)
+                    .with_animation(
+                        SharedString::from(format!("login-fade-out-{}", self.auth_transition_id)),
+                        Animation::new(AUTH_TRANSITION_DURATION).with_easing(ease_in_out),
+                        |screen, progress| screen.opacity(1.0 - progress),
+                    )
+                    .into_any_element();
+            }
+            return login;
+        }
+
         let viewport_width = window.viewport_size().width;
         let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
         let dashboard_narrow = viewport_width < px(1150.0);
@@ -396,7 +586,7 @@ impl Render for SidebarApp {
             .text_size(px(22.0))
             .text_color(rgb(0x123044))
             .child(match self.active_tab {
-                Tab::TrangChu => dashboard(dashboard_narrow).into_any_element(),
+                Tab::TrangChu => dashboard(dashboard_narrow, &student_name).into_any_element(),
                 Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
                 tab => div()
                     .w_full()
@@ -408,7 +598,7 @@ impl Render for SidebarApp {
                     .into_any_element(),
             });
 
-        if sidebar_detached {
+        let content = if sidebar_detached {
             div()
                 .relative()
                 .size_full()
@@ -474,6 +664,20 @@ impl Render for SidebarApp {
                         .child(content),
                 )
                 .into_any_element()
+        };
+
+        if self.auth_transition == AuthTransition::FadingInDashboard {
+            div()
+                .size_full()
+                .child(content)
+                .with_animation(
+                    SharedString::from(format!("dashboard-fade-in-{}", self.auth_transition_id)),
+                    Animation::new(AUTH_TRANSITION_DURATION).with_easing(ease_in_out),
+                    |screen, progress| screen.opacity(progress),
+                )
+                .into_any_element()
+        } else {
+            content
         }
     }
 }

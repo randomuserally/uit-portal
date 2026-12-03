@@ -1,1 +1,1 @@
-pub mod sched;
+pub mod auth;

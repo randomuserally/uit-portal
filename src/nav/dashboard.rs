@@ -7,7 +7,7 @@ const PANEL_BORDER: u32 = 0x0d3d52;
 
 // scrollable dashboard page
 
-pub fn dashboard(narrow: bool) -> impl IntoElement {
+pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
     div()
         .id("dashboard-scroll")
         .w_full()
@@ -69,7 +69,7 @@ pub fn dashboard(narrow: bool) -> impl IntoElement {
                                         div()
                                             .text_size(px(25.0))
                                             .font_weight(gpui::FontWeight::BOLD)
-                                            .child("Phùng Thanh Độ"),
+                                            .child(student_name.to_owned()),
                                     )
                                     .child(div().text_size(px(15.0)).child("36366767 - Khoa Kỹ thuật Máy tinh - KTMT2036.67")),
                             ),

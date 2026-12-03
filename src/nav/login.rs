@@ -1,0 +1,479 @@
+use gpui::{
+    Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Window, div, img,
+    prelude::*, px, rgb, rgba,
+};
+
+use std::path::PathBuf;
+
+use crate::api::auth;
+
+#[derive(Clone, Copy)]
+enum LoginField {
+    Username,
+    Password,
+}
+
+pub struct LoginPage {
+    focus_handle: FocusHandle,
+    auth_ready: bool,
+    authenticated: bool,
+    username: String,
+    password: String,
+    student_name: String,
+    active_login_field: LoginField,
+    login_error: Option<String>,
+    is_logging_in: bool,
+    expired_notice: bool,
+}
+
+impl LoginPage {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        let page = Self {
+            focus_handle: cx.focus_handle(),
+            auth_ready: false,
+            authenticated: false,
+            username: String::new(),
+            password: String::new(),
+            student_name: String::new(),
+            active_login_field: LoginField::Username,
+            login_error: None,
+            is_logging_in: false,
+            expired_notice: false,
+        };
+
+        cx.spawn(async move |this, cx| {
+            let credentials = auth::load_credentials();
+            let session = auth::load_session();
+            let mut initial_error = credentials.as_ref().err().map(ToString::to_string);
+            let credentials = credentials.ok().flatten();
+            let mut authenticated = false;
+            let mut student_name = None;
+            let mut expired = false;
+
+            match session {
+                Ok(Some(session)) => {
+                    if session.expires_at <= now_unix_seconds() {
+                        expired = true;
+                        if let Err(error) = auth::clear_session() {
+                            initial_error = Some(error.to_string());
+                        }
+                    } else {
+                        let cookies = session.cookies.clone();
+                        match auth::run_on_tokio(
+                            async move { auth::validate_session(&cookies).await },
+                        ) {
+                            Ok(receiver) => match receiver.await {
+                                Ok(Ok(Some(profile))) => {
+                                    authenticated = true;
+                                    student_name = profile.student_name;
+                                }
+                                Ok(Ok(None)) => {
+                                    expired = true;
+                                    if let Err(error) = auth::clear_session() {
+                                        initial_error = Some(error.to_string());
+                                    }
+                                }
+                                Ok(Err(error)) => initial_error = Some(error.to_string()),
+                                Err(_) => {
+                                    initial_error =
+                                        Some("portal network worker stopped unexpectedly".into())
+                                }
+                            },
+                            Err(error) => initial_error = Some(error.to_string()),
+                        };
+                    }
+                }
+                Ok(None) => {}
+                Err(error) => initial_error = Some(error.to_string()),
+            }
+
+            let _ = this.update(cx, |this, cx| {
+                this.auth_ready = true;
+                this.authenticated = authenticated;
+                this.expired_notice = expired;
+                this.login_error = initial_error;
+                if authenticated {
+                    this.student_name = dashboard_student_name(student_name);
+                }
+                if let Some((username, password)) = credentials {
+                    this.username = username;
+                    this.password = password;
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+
+        page
+    }
+
+    pub(crate) fn is_ready(&self) -> bool {
+        self.auth_ready
+    }
+
+    pub(crate) fn is_authenticated(&self) -> bool {
+        self.authenticated
+    }
+
+    pub(crate) fn student_name(&self) -> &str {
+        &self.student_name
+    }
+
+    pub(crate) fn logout(&mut self, cx: &mut Context<Self>) {
+        self.authenticated = false;
+        self.expired_notice = false;
+        self.is_logging_in = false;
+        self.password.clear();
+        self.student_name.clear();
+        self.login_error = auth::clear_session().err().map(|error| error.to_string());
+        cx.notify();
+    }
+
+    fn login_input(
+        &self,
+        field: LoginField,
+        label: &'static str,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        let is_active = matches!(
+            (field, self.active_login_field),
+            (LoginField::Username, LoginField::Username)
+                | (LoginField::Password, LoginField::Password)
+        );
+        let value = match field {
+            LoginField::Username => self.username.clone(),
+            LoginField::Password => "•".repeat(self.password.chars().count()),
+        };
+        let placeholder = match field {
+            LoginField::Username => "Nhập mã số sinh viên",
+            LoginField::Password => "Nhập mật khẩu",
+        };
+        let value = if value.is_empty() {
+            div()
+                .text_color(rgb(0x667085))
+                .child(placeholder)
+                .into_any_element()
+        } else {
+            div()
+                .text_color(rgb(0xe4f0f4))
+                .child(value)
+                .into_any_element()
+        };
+
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(7.0))
+            .child(
+                div()
+                    .text_size(px(14.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xdce5f2))
+                    .child(label),
+            )
+            .child(
+                div()
+                    .id(match field {
+                        LoginField::Username => "login-username",
+                        LoginField::Password => "login-password",
+                    })
+                    .w_full()
+                    .h(px(42.0))
+                    .px(px(12.0))
+                    .flex()
+                    .items_center()
+                    .bg(rgb(0x101827))
+                    .border_1()
+                    .border_color(rgb(if is_active { 0x2864c7 } else { 0x293449 }))
+                    .rounded(px(5.0))
+                    .text_size(px(14.0))
+                    .cursor_pointer()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, window, cx| {
+                            this.active_login_field = field;
+                            window.focus(&this.focus_handle);
+                            cx.notify();
+                        }),
+                    )
+                    .child(value),
+            )
+    }
+
+    fn handle_login_key(
+        &mut self,
+        field: LoginField,
+        event: &KeyDownEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let key = event.keystroke.key.as_str();
+        if key == "enter" {
+            self.start_login(cx);
+            return;
+        }
+        if key == "tab" {
+            self.active_login_field = match field {
+                LoginField::Username => LoginField::Password,
+                LoginField::Password => LoginField::Username,
+            };
+            cx.notify();
+            return;
+        }
+
+        let value = match field {
+            LoginField::Username => &mut self.username,
+            LoginField::Password => &mut self.password,
+        };
+        if key == "backspace" {
+            value.pop();
+        } else if event.keystroke.modifiers.secondary() {
+            if key == "a" {
+                value.clear();
+            } else if key == "v" {
+                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+                    value.extend(text.chars().filter(|character| !character.is_control()));
+                }
+            }
+        } else if let Some(character) = event.keystroke.key_char.as_ref() {
+            if !character.chars().any(char::is_control) {
+                value.push_str(character);
+            }
+        }
+        self.login_error = None;
+        cx.notify();
+    }
+
+    fn start_login(&mut self, cx: &mut Context<Self>) {
+        if self.is_logging_in {
+            return;
+        }
+        if self.username.trim().is_empty() || self.password.is_empty() {
+            self.login_error = Some("Vui lòng nhập MSSV và mật khẩu.".to_owned());
+            cx.notify();
+            return;
+        }
+
+        self.is_logging_in = true;
+        self.login_error = None;
+        let username = self.username.trim().to_owned();
+        let password = self.password.clone();
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let result = match auth::run_on_tokio(async move {
+                let session = auth::login(&username, &password).await?;
+                auth::save_login(&username, &password, &session.cookies)?;
+                println!("UIT portal login succeeded; session saved to the system keyring.");
+                Ok::<Option<String>, anyhow::Error>(session.profile.student_name)
+            }) {
+                Ok(receiver) => match receiver.await {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow::anyhow!(
+                        "portal network worker stopped unexpectedly"
+                    )),
+                },
+                Err(error) => Err(error),
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                this.is_logging_in = false;
+                match result {
+                    Ok(student_name) => {
+                        this.authenticated = true;
+                        this.expired_notice = false;
+                        this.password.clear();
+                        this.student_name = dashboard_student_name(student_name);
+                    }
+                    Err(error) => this.login_error = Some(error.to_string()),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    } // a
+
+    fn login_screen(&self, narrow: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let login_button = div()
+            .id("login-submit")
+            .px(px(20.0))
+            .py(px(8.0))
+            .rounded(px(5.0))
+            .bg(rgb(if self.is_logging_in {
+                0x2d4d82
+            } else {
+                0x365fae
+            }))
+            .text_color(rgb(0xffffff))
+            .text_size(px(15.0))
+            .font_weight(gpui::FontWeight::BOLD)
+            .cursor_pointer()
+            .hover(|style| style.bg(rgb(0x426fc5)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.focus_handle);
+                    this.start_login(cx);
+                }),
+            )
+            .child(if self.is_logging_in {
+                "Đang đăng nhập..."
+            } else {
+                "Đăng nhập"
+            });
+
+        div()
+            .size_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(rgb(0x0b1220))
+            .font_family("Be Vietnam Pro")
+            .track_focus(&self.focus_handle)
+            .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
+                let active_field = this.active_login_field;
+                this.handle_login_key(active_field, event, cx);
+            }))
+            .child(
+                div()
+                    .w_full()
+                    .max_w(px(980.0))
+                    .px(px(28.0))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(60.0))
+                    .when(narrow, |this| {
+                        this.flex_col().justify_center().gap(px(36.0))
+                    })
+                    .child(
+                        div()
+                            .when(narrow, |this| this.w_full().h(px(120.0)))
+                            .when(!narrow, |this| this.w(px(390.0)).h(px(250.0)))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                img(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                                    .join("assets")
+                                    .join("img")
+                                    .join("uit-20-years.png"))
+                                .size_full(),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .w_full()
+                            .max_w(px(470.0))
+                            .p(px(36.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(22.0))
+                            .bg(rgb(0x151f31))
+                            .border_1()
+                            .border_color(rgb(0x293449))
+                            .rounded(px(16.0))
+                            .child(self.login_input(LoginField::Username, "MSSV", cx))
+                            .child(self.login_input(LoginField::Password, "Mật khẩu", cx))
+                            .when_some(self.login_error.clone(), |this, message| {
+                                this.child(
+                                    div()
+                                        .text_color(rgb(0xff9b9b))
+                                        .text_size(px(12.0))
+                                        .child(message),
+                                )
+                            })
+                            .child(div().flex().justify_end().child(login_button)),
+                    ),
+            )
+            .when(self.expired_notice, |this| {
+                this.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .right_0()
+                        .bottom_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .bg(rgba(0x000000b8))
+                        .child(
+                            div()
+                                .w(px(390.0))
+                                .p(px(24.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(14.0))
+                                .bg(rgb(0x151f31))
+                                .border_1()
+                                .border_color(rgb(0x293449))
+                                .rounded(px(12.0))
+                                .text_color(rgb(0xe4f0f4))
+                                .child(
+                                    div()
+                                        .text_size(px(18.0))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                        .child("Phiên đăng nhập đã hết hạn"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(px(13.0))
+                                        .child("Vui lòng đăng nhập lại để tiếp tục."),
+                                )
+                                .child(
+                                    div().flex().justify_end().child(
+                                        div()
+                                            .px(px(16.0))
+                                            .py(px(7.0))
+                                            .rounded(px(5.0))
+                                            .bg(rgb(0x365fae))
+                                            .cursor_pointer()
+                                            .on_mouse_down(
+                                                MouseButton::Left,
+                                                cx.listener(|this, _, _, cx| {
+                                                    this.expired_notice = false;
+                                                    cx.notify();
+                                                }),
+                                            )
+                                            .child("Đã hiểu"),
+                                    ),
+                                ),
+                        ),
+                )
+            })
+    }
+}
+
+impl Render for LoginPage {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.auth_ready {
+            return div()
+                .size_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgb(0x0b1220))
+                .text_color(rgb(0xe4f0f4))
+                .font_family("Be Vietnam Pro")
+                .child("Đang kiểm tra phiên đăng nhập...")
+                .into_any_element();
+        }
+
+        self.login_screen(window.viewport_size().width < px(760.0), cx)
+            .into_any_element()
+    }
+}
+
+fn now_unix_seconds() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::SystemTime::UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+fn dashboard_student_name(name: Option<String>) -> String {
+    name.unwrap_or_else(|| {
+        eprintln!("UIT portal returned HTTP 200 but the student name could not be found.");
+        "Không tìm thấy tên sinh viên".to_owned()
+    })
+}
