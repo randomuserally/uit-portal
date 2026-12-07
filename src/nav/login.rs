@@ -1,11 +1,13 @@
 use gpui::{
-    Context, FocusHandle, IntoElement, KeyDownEvent, MouseButton, Render, Window, div, img,
-    prelude::*, px, rgb, rgba,
+    App, Context, FocusHandle, Image, ImageFormat, IntoElement, KeyDownEvent, MouseButton, Render,
+    Window, div, img, prelude::*, px, rgb, rgba,
 };
-
-use std::path::PathBuf;
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::OnceLock;
 
 use crate::api::auth;
+use anyhow::Context as _;
 
 #[derive(Clone, Copy)]
 enum LoginField {
@@ -20,8 +22,15 @@ pub struct LoginPage {
     username: String,
     password: String,
     student_name: String,
+    student_id: String,
+    student_class: String,
+    major: String,
+    student_photo: Option<Arc<Image>>,
+    dashboard_stats: auth::DashboardStats,
     active_login_field: LoginField,
     login_error: Option<String>,
+    reported_error: Option<(u64, String, bool)>,
+    report_sequence: u64,
     is_logging_in: bool,
     expired_notice: bool,
 }
@@ -35,8 +44,15 @@ impl LoginPage {
             username: String::new(),
             password: String::new(),
             student_name: String::new(),
+            student_id: String::new(),
+            student_class: String::new(),
+            major: String::new(),
+            student_photo: None,
+            dashboard_stats: auth::DashboardStats::default(),
             active_login_field: LoginField::Username,
             login_error: None,
+            reported_error: None,
+            report_sequence: 0,
             is_logging_in: false,
             expired_notice: false,
         };
@@ -47,7 +63,7 @@ impl LoginPage {
             let mut initial_error = credentials.as_ref().err().map(ToString::to_string);
             let credentials = credentials.ok().flatten();
             let mut authenticated = false;
-            let mut student_name = None;
+            let mut student_profile = None;
             let mut expired = false;
 
             match session {
@@ -65,7 +81,7 @@ impl LoginPage {
                             Ok(receiver) => match receiver.await {
                                 Ok(Ok(Some(profile))) => {
                                     authenticated = true;
-                                    student_name = profile.student_name;
+                                    student_profile = Some(profile);
                                 }
                                 Ok(Ok(None)) => {
                                     expired = true;
@@ -91,9 +107,17 @@ impl LoginPage {
                 this.auth_ready = true;
                 this.authenticated = authenticated;
                 this.expired_notice = expired;
+                if let Some(error) = initial_error.as_deref() {
+                    this.report_error(error.to_owned(), true);
+                }
                 this.login_error = initial_error;
-                if authenticated {
-                    this.student_name = dashboard_student_name(student_name);
+                if let Some(profile) = student_profile {
+                    this.student_name = dashboard_student_name(profile.student_name);
+                    this.student_id = profile.student_id.unwrap_or_default();
+                    this.major = profile.major.unwrap_or_default();
+                    this.student_class = profile.student_class.unwrap_or_default();
+                    this.student_photo = dashboard_student_photo(profile.photo);
+                    this.dashboard_stats = profile.dashboard_stats;
                 }
                 if let Some((username, password)) = credentials {
                     this.username = username;
@@ -119,13 +143,57 @@ impl LoginPage {
         &self.student_name
     }
 
-    pub(crate) fn logout(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn student_id(&self) -> &str {
+        &self.student_id
+    }
+
+    pub(crate) fn major(&self) -> &str {
+        &self.major
+    }
+
+    pub(crate) fn student_class(&self) -> &str {
+        &self.student_class
+    }
+
+    pub(crate) fn student_photo(&self) -> Option<Arc<Image>> {
+        self.student_photo.clone()
+    }
+
+    pub(crate) fn dashboard_stats(&self) -> auth::DashboardStats {
+        self.dashboard_stats.clone()
+    }
+
+    pub(crate) fn reported_error(&self) -> Option<(u64, &str, bool)> {
+        self.reported_error
+            .as_ref()
+            .map(|(sequence, error, notify)| (*sequence, error.as_str(), *notify))
+    }
+
+    fn report_error(&mut self, error: String, notify: bool) {
+        self.report_sequence = self.report_sequence.wrapping_add(1);
+        self.reported_error = Some((self.report_sequence, error, notify));
+    }
+
+    pub(crate) fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.authenticated = false;
         self.expired_notice = false;
         self.is_logging_in = false;
         self.password.clear();
         self.student_name.clear();
+        self.student_id.clear();
+        self.major.clear();
+        self.student_class.clear();
+        self.dashboard_stats = auth::DashboardStats::default();
+        if let Some(photo) = self.student_photo.take() {
+            if let Some(render_image) = photo.clone().get_render_image(window, cx) {
+                cx.drop_image(render_image, Some(window));
+            }
+            photo.remove_asset(cx);
+        }
         self.login_error = auth::clear_session().err().map(|error| error.to_string());
+        if let Some(error) = self.login_error.clone() {
+            self.report_error(error, true);
+        }
         cx.notify();
     }
 
@@ -264,7 +332,7 @@ impl LoginPage {
                 let session = auth::login(&username, &password).await?;
                 auth::save_login(&username, &password, &session.cookies)?;
                 println!("UIT portal login succeeded; session saved to the system keyring.");
-                Ok::<Option<String>, anyhow::Error>(session.profile.student_name)
+                Ok::<auth::PortalProfile, anyhow::Error>(session.profile)
             }) {
                 Ok(receiver) => match receiver.await {
                     Ok(result) => result,
@@ -278,13 +346,23 @@ impl LoginPage {
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
                 match result {
-                    Ok(student_name) => {
+                    Ok(profile) => {
                         this.authenticated = true;
                         this.expired_notice = false;
                         this.password.clear();
-                        this.student_name = dashboard_student_name(student_name);
+                        this.student_name = dashboard_student_name(profile.student_name);
+                        this.student_id = profile.student_id.unwrap_or_default();
+                        this.major = profile.major.unwrap_or_default();
+                        this.student_class = profile.student_class.unwrap_or_default();
+                        this.student_photo = dashboard_student_photo(profile.photo);
+                        this.dashboard_stats = profile.dashboard_stats;
                     }
-                    Err(error) => this.login_error = Some(error.to_string()),
+                    Err(error) => {
+                        let error = error.to_string();
+                        let notify = error != auth::INVALID_CREDENTIALS_MESSAGE;
+                        this.report_error(error.clone(), notify);
+                        this.login_error = Some(error);
+                    }
                 }
                 cx.notify();
             });
@@ -353,13 +431,7 @@ impl LoginPage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(
-                                img(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                                    .join("assets")
-                                    .join("img")
-                                    .join("uit-20-years.png"))
-                                .size_full(),
-                            ),
+                            .child(img(login_logo_image()).size_full()),
                     )
                     .child(
                         div()
@@ -471,9 +543,114 @@ fn now_unix_seconds() -> u64 {
         .map_or(0, |duration| duration.as_secs())
 }
 
+fn login_logo_image() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../assets/img/uit-20-years.png").to_vec(),
+            ))
+        })
+        .clone()
+}
+
+pub(crate) fn release_login_image_cache(window: &mut Window, cx: &mut App) {
+    let image = login_logo_image();
+    match image.clone().get_render_image(window, cx) {
+        Some(render_image) => cx.drop_image(render_image, Some(window)),
+        None => {}
+    }
+    image.remove_asset(cx);
+}
+
 fn dashboard_student_name(name: Option<String>) -> String {
     name.unwrap_or_else(|| {
         eprintln!("UIT portal returned HTTP 200 but the student name could not be found.");
         "Không tìm thấy tên sinh viên".to_owned()
     })
+}
+
+fn dashboard_student_photo(photo: Option<auth::ProfilePhoto>) -> Option<Arc<Image>> {
+    let photo = photo?;
+    let format = ImageFormat::from_mime_type(&photo.content_type.to_ascii_lowercase());
+    match format {
+        Some(ImageFormat::Svg) => Some(Arc::new(Image::from_bytes(ImageFormat::Svg, photo.bytes))),
+        Some(_) => match circle_crop_photo(&photo.bytes) {
+            Ok(bytes) => Some(Arc::new(Image::from_bytes(ImageFormat::Png, bytes))),
+            Err(error) => {
+                eprintln!("UIT portal returned an invalid student photo: {error:#}");
+                None
+            }
+        },
+        None => {
+            eprintln!(
+                "UIT portal returned an unsupported student photo format: {}",
+                photo.content_type
+            );
+            None
+        }
+    }
+}
+
+fn circle_crop_photo(bytes: &[u8]) -> anyhow::Result<Vec<u8>> {
+    let image = image::load_from_memory(bytes)
+        .context("could not decode the student photo")?
+        .into_rgba8();
+    let side = image.width().min(image.height());
+    let left = (image.width() - side) / 2;
+    let top = (image.height() - side) / 2;
+    let mut square = image::imageops::crop_imm(&image, left, top, side, side).to_image();
+
+    let center = side as f32 / 2.0;
+    let radius_squared = center * center;
+    const SAMPLES_PER_AXIS: u32 = 4;
+    const TOTAL_SAMPLES: u32 = SAMPLES_PER_AXIS * SAMPLES_PER_AXIS;
+
+    for (x, y, pixel) in square.enumerate_pixels_mut() {
+        let mut covered_samples = 0;
+        for sample_y in 0..SAMPLES_PER_AXIS {
+            for sample_x in 0..SAMPLES_PER_AXIS {
+                let dx = x as f32 + (sample_x as f32 + 0.5) / SAMPLES_PER_AXIS as f32 - center;
+                let dy = y as f32 + (sample_y as f32 + 0.5) / SAMPLES_PER_AXIS as f32 - center;
+                if dx * dx + dy * dy <= radius_squared {
+                    covered_samples += 1;
+                }
+            }
+        }
+        pixel[3] =
+            ((u32::from(pixel[3]) * covered_samples + TOTAL_SAMPLES / 2) / TOTAL_SAMPLES) as u8;
+    }
+
+    let mut encoded = Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(square)
+        .write_to(&mut encoded, image::ImageFormat::Png)
+        .context("could not encode the circular student photo")?;
+    Ok(encoded.into_inner())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::circle_crop_photo;
+    use image::{ImageFormat, Rgba, RgbaImage};
+    use std::io::Cursor;
+
+    #[test]
+    fn circle_crop_centers_and_masks_the_photo() {
+        let mut source = RgbaImage::from_pixel(10, 8, Rgba([255, 0, 0, 255]));
+        source.put_pixel(1, 0, Rgba([0, 0, 255, 255]));
+        let mut encoded_source = Cursor::new(Vec::new());
+        image::DynamicImage::ImageRgba8(source)
+            .write_to(&mut encoded_source, ImageFormat::Png)
+            .unwrap();
+
+        let cropped =
+            image::load_from_memory(&circle_crop_photo(encoded_source.get_ref()).unwrap())
+                .unwrap()
+                .into_rgba8();
+
+        assert_eq!((cropped.width(), cropped.height()), (8, 8));
+        assert_eq!(cropped.get_pixel(0, 0)[3], 0);
+        assert_eq!(cropped.get_pixel(4, 4), &Rgba([255, 0, 0, 255]));
+    }
 }

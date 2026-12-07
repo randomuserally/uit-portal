@@ -1,13 +1,39 @@
-use std::path::PathBuf;
+use gpui::{Image, IntoElement, ObjectFit, div, img, prelude::*, px, rgb, rgba};
+use std::sync::Arc;
 
-use gpui::{IntoElement, div, img, prelude::*, px, rgb, rgba};
+use crate::api::auth::DashboardStats;
 
 const PANEL_COLOR: u32 = 0x0f1420;
 const PANEL_BORDER: u32 = 0x0d3d52;
 
 // scrollable dashboard page
 
-pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
+pub fn dashboard(
+    narrow: bool,
+    student_name: &str,
+    student_id: &str,
+    major: &str,
+    student_class: &str,
+    student_photo: Option<Arc<Image>>,
+    stats: &DashboardStats,
+) -> impl IntoElement {
+    let profile_photo = student_photo.map_or_else(
+        || {
+            div()
+                .size_full()
+                .rounded(px(50.0))
+                .bg(rgb(PANEL_COLOR))
+                .into_any_element()
+        },
+        |photo| {
+            img(photo)
+                .size_full()
+                .object_fit(ObjectFit::Cover)
+                .rounded(px(50.0))
+                .into_any_element()
+        },
+    );
+
     div()
         .id("dashboard-scroll")
         .w_full()
@@ -36,24 +62,17 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                             div()
                                 .w(px(100.0))
                                 .h(px(100.0))
+                                .flex_shrink_0()
                                 .flex()
                                 .items_center()
                                 .justify_center()
                                 .rounded(px(50.0))
+                                .overflow_hidden()
                                 .border_1()
                                 .border_color(rgb(PANEL_BORDER))
                                 .text_size(px(20.0))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .child(
-                                    img(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                                        .join("assets")
-                                        .join("img")
-                                        .join("ptd.png"))
-                                    .size_full()
-                                    .rounded(px(50.0))
-                                    .border_1()
-                                    .border_color(rgb(PANEL_BORDER)),
-                                ),
+                                .child(profile_photo),
                         )
                         .child(
                             div().flex_1().flex().flex_col().child(
@@ -71,7 +90,12 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                                             .font_weight(gpui::FontWeight::BOLD)
                                             .child(student_name.to_owned()),
                                     )
-                                    .child(div().text_size(px(15.0)).child("36366767 - Khoa Kỹ thuật Máy tinh - KTMT2036.67")),
+                                    .child(
+                                        div().text_size(px(15.0)).child(format!(
+                                            "{} - {} - {}",
+                                            student_id, major, student_class
+                                        )),
+                                    ),
                             ),
                         ),
                 )
@@ -84,10 +108,7 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                         .flex()
                         .flex_col()
                         .justify_center()
-                        .text_right()
-                        .child(div().border_color(rgb(PANEL_BORDER)).child("Đang học"))
-                        .child(div().border_color(rgb(PANEL_BORDER)).child("KTMT"))
-                        .child(div().border_color(rgb(PANEL_BORDER)).child("2026 - 2027")),
+                        .text_right(),
                 ),
         )
         .child(
@@ -112,14 +133,12 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                                 .text_size(px(30.0))
                                 .text_color(rgb(0xffffff))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .child("3.67"),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(12.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child("Xếp loại: Cao Bằng"),
+                                .child(
+                                    stats
+                                        .cumulative_gpa
+                                        .clone()
+                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
+                                ),
                         ),
                 )
                 .child(
@@ -135,14 +154,31 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                                 .text_size(px(30.0))
                                 .text_color(rgb(0xffffff))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .child("12 / 999"),
+                                .child(
+                                    stats
+                                        .accumulated_credits
+                                        .clone()
+                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
+                                ),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
                                 .text_color(rgba(0xffffffa3))
                                 .font_weight(gpui::FontWeight::NORMAL)
-                                .child("Đạt: 1.2% tín chỉ tốt nghiệp"),
+                                .child(
+                                    stats
+                                        .credits_progress
+                                        .clone()
+                                        .unwrap_or_default(),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgba(0xffffffa3))
+                                .font_weight(gpui::FontWeight::NORMAL)
+                                .child(stats.credits_details.clone().unwrap_or_default()),
                         ),
                 )
                 .child(
@@ -158,7 +194,12 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                                 .text_size(px(30.0))
                                 .text_color(rgba(0xffffffa3))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .child("Chưa có dữ liệu"),
+                                .child(
+                                    stats
+                                        .conduct_score
+                                        .clone()
+                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
+                                ),
                         )
                 )
                 .child(
@@ -174,7 +215,9 @@ pub fn dashboard(narrow: bool, student_name: &str) -> impl IntoElement {
                                 .text_size(px(30.0))
                                 .text_color(rgba(0xffffffa3))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .child("-4.0"),
+                                .child(stats.previous_semester_gpa.clone().unwrap_or_else(|| {
+                                    "Chưa có dữ liệu".to_owned()
+                                })),
                         ),
                 )
                 .child(

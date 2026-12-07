@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod api;
+mod components;
 mod nav;
 mod sidebar;
 mod tabs;
@@ -70,6 +71,7 @@ fn main() {
                     appears_transparent: true,
                     ..Default::default()
                 }),
+                window_min_size: Some(size(px(880.0), px(480.0))),
                 ..Default::default()
             },
             |_, cx| cx.new(SidebarApp::new),

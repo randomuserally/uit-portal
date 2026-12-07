@@ -7,9 +7,10 @@ use gpui::{
     point, prelude::*, px, rgb, rgba,
 };
 
+use crate::components::error_dialog::ErrorDialog;
 use crate::nav::dashboard::dashboard;
-use crate::nav::login::LoginPage;
-use crate::nav::profile::profile;
+use crate::nav::login::{LoginPage, release_login_image_cache};
+use crate::nav::profile::{clear_photo_cache, profile};
 use crate::tabs::{SECTIONS, Tab};
 
 const SIDEBAR_WIDTH: f32 = 240.0;
@@ -30,6 +31,8 @@ enum AuthTransition {
 
 pub struct SidebarApp {
     login_page: Entity<LoginPage>,
+    error_dialog: Entity<ErrorDialog>,
+    last_login_error_sequence: u64,
     auth_transition: AuthTransition,
     auth_transition_id: u64,
     active_tab: Tab,
@@ -40,17 +43,37 @@ pub struct SidebarApp {
     sidebar_scroll: ScrollHandle,
     sidebar_scroll_target: Pixels,
     sidebar_scroll_animating: bool,
+    login_image_cache_released: bool,
 }
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let login_page = cx.new(LoginPage::new);
+        let error_dialog = cx.new(ErrorDialog::new);
+        cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
-            let page = login_page.read(cx);
-            if page.is_ready()
-                && page.is_authenticated()
-                && this.auth_transition == AuthTransition::Login
+            let (auth_ready, authenticated, reported_error) = {
+                let page = login_page.read(cx);
+                (
+                    page.is_ready(),
+                    page.is_authenticated(),
+                    page.reported_error()
+                        .map(|(sequence, error, notify)| (sequence, error.to_owned(), notify)),
+                )
+            };
+            if let Some((sequence, error, notify)) = reported_error
+                && this.last_login_error_sequence != sequence
             {
+                this.last_login_error_sequence = sequence;
+                let _ = this.error_dialog.update(cx, |dialog, cx| {
+                    if notify {
+                        dialog.report(error, cx);
+                    } else {
+                        dialog.dismiss(cx);
+                    }
+                });
+            }
+            if auth_ready && authenticated && this.auth_transition == AuthTransition::Login {
                 this.auth_transition = AuthTransition::LoginSuccessNotice;
                 this.auth_transition_id = this.auth_transition_id.wrapping_add(1);
                 let transition_id = this.auth_transition_id;
@@ -108,9 +131,7 @@ impl SidebarApp {
                     });
                 })
                 .detach();
-            } else if page.is_ready()
-                && !page.is_authenticated()
-                && this.auth_transition != AuthTransition::Login
+            } else if auth_ready && !authenticated && this.auth_transition != AuthTransition::Login
             {
                 this.auth_transition_id = this.auth_transition_id.wrapping_add(1);
                 this.auth_transition = AuthTransition::Login;
@@ -122,6 +143,8 @@ impl SidebarApp {
         let app = Self {
             current_time: Local::now().format("%H:%M").to_string(),
             login_page,
+            error_dialog,
+            last_login_error_sequence: 0,
             auth_transition: AuthTransition::Login,
             auth_transition_id: 0,
             active_tab: Tab::default(),
@@ -131,6 +154,7 @@ impl SidebarApp {
             sidebar_scroll: ScrollHandle::new(),
             sidebar_scroll_target: px(0.0),
             sidebar_scroll_animating: false,
+            login_image_cache_released: false,
         };
 
         cx.spawn(async move |this, cx| {
@@ -177,6 +201,7 @@ impl SidebarApp {
         &self,
         maximized: bool,
         sidebar_detached: bool,
+        login: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title_color = rgb(0xe4f0f4);
@@ -256,43 +281,51 @@ impl SidebarApp {
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(title_color)
-                            .child(self.active_tab.label()),
+                            .child(if login {
+                                "UIT-P Client"
+                            } else {
+                                self.active_tab.label()
+                            }),
                     ),
             )
-            .child(
-                div()
-                    .id("titlebar-logout")
-                    .px(px(10.0))
-                    .py(px(4.0))
-                    .mr(px(4.0))
-                    .rounded(px(5.0))
-                    .border_1()
-                    .border_color(rgb(0x1f3149))
-                    .text_size(px(12.0))
-                    .font_weight(gpui::FontWeight::MEDIUM)
-                    .text_color(icon_color)
-                    .cursor_pointer()
-                    .hover(move |style| style.bg(rgb(0x26374a)).text_color(title_color))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, _, _, cx| {
-                            this.logout(cx);
-                        }),
-                    )
-                    .child("Đăng xuất"),
-            )
-            .child(
-                div()
-                    .h_full()
-                    .px(px(14.0))
-                    .flex()
-                    .items_center()
-                    .text_size(px(13.0))
-                    .text_color(icon_color)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .window_control_area(WindowControlArea::Drag)
-                    .child(self.current_time.clone()),
-            )
+            .when(!login, |this| {
+                this.child(
+                    div()
+                        .id("titlebar-logout")
+                        .px(px(10.0))
+                        .py(px(4.0))
+                        .mr(px(4.0))
+                        .rounded(px(5.0))
+                        .border_1()
+                        .border_color(rgb(0x1f3149))
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(icon_color)
+                        .cursor_pointer()
+                        .hover(move |style| style.bg(rgb(0x26374a)).text_color(title_color))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, _, window, cx| {
+                                this.logout(window, cx);
+                            }),
+                        )
+                        .child("Đăng xuất"),
+                )
+            })
+            .when(!login, |this| {
+                this.child(
+                    div()
+                        .h_full()
+                        .px(px(14.0))
+                        .flex()
+                        .items_center()
+                        .text_size(px(13.0))
+                        .text_color(icon_color)
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .window_control_area(WindowControlArea::Drag)
+                        .child(self.current_time.clone()),
+                )
+            })
             .child(Self::titlebar_button(
                 WindowControlArea::Min,
                 div().w(px(10.0)).h(px(1.0)).bg(icon_color),
@@ -349,12 +382,15 @@ impl SidebarApp {
         cx.notify();
     }
 
-    fn logout(&mut self, cx: &mut Context<Self>) {
+    fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = false;
         self.sidebar_visible = false;
+        self.login_image_cache_released = false;
         self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
         self.auth_transition = AuthTransition::Login;
-        self.login_page.update(cx, |page, cx| page.logout(cx));
+        clear_photo_cache(window, cx);
+        self.login_page
+            .update(cx, |page, cx| page.logout(window, cx));
         cx.notify();
     }
 
@@ -511,26 +547,46 @@ impl SidebarApp {
 
 impl Render for SidebarApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (auth_ready, authenticated, student_name) = {
+        if self.auth_transition == AuthTransition::FadingInDashboard
+            && !self.login_image_cache_released
+        {
+            release_login_image_cache(window, cx);
+            self.login_image_cache_released = true;
+        }
+
+        let (
+            auth_ready,
+            authenticated,
+            student_name,
+            student_id,
+            major,
+            student_class,
+            student_photo,
+            dashboard_stats,
+        ) = {
             let login_page = self.login_page.read(cx);
             (
                 login_page.is_ready(),
                 login_page.is_authenticated(),
                 login_page.student_name().to_owned(),
+                login_page.student_id().to_owned(),
+                login_page.major().to_owned(),
+                login_page.student_class().to_owned(),
+                login_page.student_photo(),
+                login_page.dashboard_stats(),
             )
         };
-        if !auth_ready
+        let screen = if !auth_ready
             || !authenticated
             || matches!(
                 self.auth_transition,
                 AuthTransition::Login
                     | AuthTransition::LoginSuccessNotice
                     | AuthTransition::FadingOutLogin
-            )
-        {
+            ) {
             let login = self.login_page.clone().into_any_element();
             if self.auth_transition == AuthTransition::LoginSuccessNotice {
-                return div()
+                div()
                     .relative()
                     .size_full()
                     .child(login)
@@ -556,10 +612,9 @@ impl Render for SidebarApp {
                                     .child("Đăng nhập thành công!"),
                             ),
                     )
-                    .into_any_element();
-            }
-            if self.auth_transition == AuthTransition::FadingOutLogin {
-                return div()
+                    .into_any_element()
+            } else if self.auth_transition == AuthTransition::FadingOutLogin {
+                div()
                     .size_full()
                     .child(login)
                     .with_animation(
@@ -567,117 +622,151 @@ impl Render for SidebarApp {
                         Animation::new(AUTH_TRANSITION_DURATION).with_easing(ease_in_out),
                         |screen, progress| screen.opacity(1.0 - progress),
                     )
-                    .into_any_element();
+                    .into_any_element()
+            } else {
+                login
             }
-            return login;
-        }
+        } else {
+            let viewport_width = window.viewport_size().width;
+            let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+            let dashboard_narrow = viewport_width < px(1150.0);
 
-        let viewport_width = window.viewport_size().width;
-        let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
-        let dashboard_narrow = viewport_width < px(1150.0);
-
-        let content = div()
-            .id("main-content-scroll")
-            .flex_1()
-            .flex_shrink()
-            .overflow_y_scroll()
-            .px(px(24.0))
-            .py(px(24.0))
-            .text_size(px(22.0))
-            .text_color(rgb(0x123044))
-            .child(match self.active_tab {
-                Tab::TrangChu => dashboard(dashboard_narrow, &student_name).into_any_element(),
-                Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
-                tab => div()
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(24.0))
-                    .child(tab.label())
+            let content = div()
+                .id("main-content-scroll")
+                .flex_1()
+                .flex_shrink()
+                .overflow_y_scroll()
+                .px(px(24.0))
+                .py(px(24.0))
+                .text_size(px(22.0))
+                .text_color(rgb(0x123044))
+                .child(match self.active_tab {
+                    Tab::TrangChu => dashboard(
+                        dashboard_narrow,
+                        &student_name,
+                        &student_id,
+                        &major,
+                        &student_class,
+                        student_photo,
+                        &dashboard_stats,
+                    )
                     .into_any_element(),
-            });
+                    Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
+                    tab => div()
+                        .w_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(24.0))
+                        .child(tab.label())
+                        .into_any_element(),
+                });
 
-        let content = if sidebar_detached {
+            let content = if sidebar_detached {
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .bg(rgb(0x0c1322))
+                    .child(self.titlebar(window.is_maximized(), true, false, cx))
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .flex()
+                            .flex_row()
+                            .w_full()
+                            .bg(rgb(0x0c1322))
+                            .child(content)
+                            .when(self.sidebar_visible, |this| {
+                                let animation_id = self.sidebar_animation_id;
+                                let opening = self.sidebar_open;
+
+                                this.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left(px(if opening { -SIDEBAR_WIDTH } else { 0.0 }))
+                                        .h_full()
+                                        .child(self.sidebar(cx))
+                                        .with_animation(
+                                            SharedString::from(format!(
+                                                "sidebar-slide-{}",
+                                                animation_id
+                                            )),
+                                            Animation::new(SIDEBAR_ANIMATION_DURATION)
+                                                .with_easing(ease_in_out),
+                                            move |panel, progress| {
+                                                let left = if opening {
+                                                    -SIDEBAR_WIDTH * (1.0 - progress)
+                                                } else {
+                                                    -SIDEBAR_WIDTH * progress
+                                                };
+                                                panel.left(px(left))
+                                            },
+                                        ),
+                                )
+                            }),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .relative()
+                    .size_full()
+                    .flex()
+                    .flex_row()
+                    .bg(rgb(0x0c1322))
+                    .child(self.sidebar(cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(self.titlebar(window.is_maximized(), false, false, cx))
+                            .child(content),
+                    )
+                    .into_any_element()
+            };
+
+            if self.auth_transition == AuthTransition::FadingInDashboard {
+                div()
+                    .size_full()
+                    .child(content)
+                    .with_animation(
+                        SharedString::from(format!(
+                            "dashboard-fade-in-{}",
+                            self.auth_transition_id
+                        )),
+                        Animation::new(AUTH_TRANSITION_DURATION).with_easing(ease_in_out),
+                        |screen, progress| screen.opacity(progress),
+                    )
+                    .into_any_element()
+            } else {
+                content
+            }
+        };
+
+        let show_login_titlebar = !auth_ready
+            || !authenticated
+            || matches!(
+                self.auth_transition,
+                AuthTransition::LoginSuccessNotice | AuthTransition::FadingOutLogin
+            );
+
+        let root = if show_login_titlebar {
             div()
                 .relative()
                 .size_full()
                 .flex()
                 .flex_col()
-                .bg(rgb(0x0c1322))
-                .child(self.titlebar(window.is_maximized(), true, cx))
-                .child(
-                    div()
-                        .relative()
-                        .flex_1()
-                        .flex()
-                        .flex_row()
-                        .w_full()
-                        .bg(rgb(0x0c1322))
-                        .child(content)
-                        .when(self.sidebar_visible, |this| {
-                            let animation_id = self.sidebar_animation_id;
-                            let opening = self.sidebar_open;
-
-                            this.child(
-                                div()
-                                    .absolute()
-                                    .top_0()
-                                    .left(px(if opening { -SIDEBAR_WIDTH } else { 0.0 }))
-                                    .h_full()
-                                    .child(self.sidebar(cx))
-                                    .with_animation(
-                                        SharedString::from(format!(
-                                            "sidebar-slide-{}",
-                                            animation_id
-                                        )),
-                                        Animation::new(SIDEBAR_ANIMATION_DURATION)
-                                            .with_easing(ease_in_out),
-                                        move |panel, progress| {
-                                            let left = if opening {
-                                                -SIDEBAR_WIDTH * (1.0 - progress)
-                                            } else {
-                                                -SIDEBAR_WIDTH * progress
-                                            };
-                                            panel.left(px(left))
-                                        },
-                                    ),
-                            )
-                        }),
-                )
-                .into_any_element()
+                .child(self.titlebar(window.is_maximized(), false, true, cx))
+                .child(div().relative().flex_1().child(screen))
         } else {
-            div()
-                .relative()
-                .size_full()
-                .flex()
-                .flex_row()
-                .bg(rgb(0x0c1322))
-                .child(self.sidebar(cx))
-                .child(
-                    div()
-                        .flex_1()
-                        .h_full()
-                        .flex()
-                        .flex_col()
-                        .child(self.titlebar(window.is_maximized(), false, cx))
-                        .child(content),
-                )
-                .into_any_element()
+            div().relative().size_full().child(screen)
         };
 
-        if self.auth_transition == AuthTransition::FadingInDashboard {
-            div()
-                .size_full()
-                .child(content)
-                .with_animation(
-                    SharedString::from(format!("dashboard-fade-in-{}", self.auth_transition_id)),
-                    Animation::new(AUTH_TRANSITION_DURATION).with_easing(ease_in_out),
-                    |screen, progress| screen.opacity(progress),
-                )
-                .into_any_element()
-        } else {
-            content
-        }
+        root.child(self.error_dialog.clone()).into_any_element()
     }
 }

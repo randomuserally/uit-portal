@@ -6306,6 +6306,7 @@ dependencies = [
  "anyhow",
  "chrono",
  "gpui",
+ "image",
  "keyring",
  "reqwest",
  "rust-embed",

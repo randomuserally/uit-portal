@@ -1,10 +1,33 @@
-use std::path::PathBuf;
+use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt, IntoElement, div, ease_out_quint, img, prelude::*, px, rgb};
+use gpui::{
+    Animation, AnimationExt, App, Image, ImageFormat, IntoElement, Window, div, ease_out_quint,
+    img, prelude::*, px, rgb,
+};
 
 const PANEL_COLOR: u32 = 0x0f1420;
 const PANEL_BORDER: u32 = 0x0d3d52;
+
+pub(crate) fn clear_photo_cache(window: &mut Window, cx: &mut App) {
+    let image = profile_photo_image();
+    if let Some(render_image) = image.clone().get_render_image(window, cx) {
+        cx.drop_image(render_image, Some(window));
+    }
+    image.remove_asset(cx);
+}
+
+fn profile_photo_image() -> Arc<Image> {
+    static IMAGE: OnceLock<Arc<Image>> = OnceLock::new();
+    IMAGE
+        .get_or_init(|| {
+            Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../assets/img/ptd.png").to_vec(),
+            ))
+        })
+        .clone()
+}
 
 pub fn profile(narrow: bool) -> impl IntoElement {
     div()
@@ -44,14 +67,11 @@ pub fn profile(narrow: bool) -> impl IntoElement {
                                 .text_size(px(20.0))
                                 .font_weight(gpui::FontWeight::BOLD)
                                 .child(
-                                    img(PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                                        .join("assets")
-                                        .join("img")
-                                        .join("ptd.png"))
-                                    .size_full()
-                                    .rounded(px(50.0))
-                                    .border_1()
-                                    .border_color(rgb(PANEL_BORDER)),
+                                    img(profile_photo_image())
+                                        .size_full()
+                                        .rounded(px(50.0))
+                                        .border_1()
+                                        .border_color(rgb(PANEL_BORDER)),
                                 ),
                         )
                         .child(

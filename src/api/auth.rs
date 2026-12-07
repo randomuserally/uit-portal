@@ -3,7 +3,7 @@ use keyring::{Entry, Error as KeyringError};
 use reqwest::{
     Client,
     cookie::{CookieStore, Jar},
-    header::COOKIE,
+    header::{CONTENT_TYPE, COOKIE},
     redirect::Policy,
 };
 use scraper::{Html, Selector};
@@ -25,7 +25,10 @@ const CHUNKED_SECRET_PREFIX: &[u8] = b"chunks:";
 const MAX_KEYRING_BLOB_BYTES: usize = 2048;
 const LOGIN_URL: &str = "https://portal.uit.edu.vn/api/auth/login";
 const HOME_URL: &str = "https://portal.uit.edu.vn/trang-chu";
+const PROFILE_IMAGE_URL: &str = "https://portal.uit.edu.vn/api/sinh-vien/anh-the";
 const SESSION_SECONDS: u64 = 6 * 60 * 60;
+pub const INVALID_CREDENTIALS_MESSAGE: &str =
+    "Lỗi khi đăng nhập! Vui lòng kiểm tra lại MSSV và Mật khẩu và hãy thử lại sau ít phút!";
 
 #[derive(Clone)]
 pub struct SavedSession {
@@ -35,6 +38,26 @@ pub struct SavedSession {
 
 pub struct PortalProfile {
     pub student_name: Option<String>,
+    pub student_id: Option<String>,
+    pub student_class: Option<String>,
+    pub major: Option<String>,
+    pub photo: Option<ProfilePhoto>,
+    pub dashboard_stats: DashboardStats,
+}
+
+#[derive(Clone, Default)]
+pub struct DashboardStats {
+    pub cumulative_gpa: Option<String>,
+    pub accumulated_credits: Option<String>,
+    pub credits_progress: Option<String>,
+    pub credits_details: Option<String>,
+    pub conduct_score: Option<String>,
+    pub previous_semester_gpa: Option<String>,
+}
+
+pub struct ProfilePhoto {
+    pub content_type: String,
+    pub bytes: Vec<u8>,
 }
 
 pub struct AuthenticatedSession {
@@ -190,8 +213,8 @@ fn clear_secret_string(store: &mut impl SecretStore, account: &str) -> Result<()
 }
 
 fn load_credentials_with(store: &impl SecretStore) -> Result<Option<(String, String)>> {
-    let Some(stored) =
-        load_secret_string(store, CREDENTIALS_ACCOUNT).context("could not read credentials from the keyring")?
+    let Some(stored) = load_secret_string(store, CREDENTIALS_ACCOUNT)
+        .context("could not read credentials from the keyring")?
     else {
         return Ok(None);
     };
@@ -232,8 +255,12 @@ fn save_login_with(
     cookies: &str,
     expires_at: u64,
 ) -> Result<SavedSession> {
-    store_secret_string(store, CREDENTIALS_ACCOUNT, &format!("{username}\n{password}"))
-        .context("could not securely store credentials")?;
+    store_secret_string(
+        store,
+        CREDENTIALS_ACCOUNT,
+        &format!("{username}\n{password}"),
+    )
+    .context("could not securely store credentials")?;
     store_secret_string(store, SESSION_ACCOUNT, &format!("{expires_at}\n{cookies}"))
         .context("could not securely store the session cookies")?;
 
@@ -342,26 +369,22 @@ pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSessio
         .await
         .context("could not verify the portal session")?;
     if response.status().as_u16() != 200 {
-        bail!(
-            "Lỗi khi đăng nhập! Vui lòng kiểm tra lại MSSV và Mật khẩu và hãy thử lại sau ít phút!"
-        );
+        bail!("{INVALID_CREDENTIALS_MESSAGE}");
     }
 
     let html = response
         .text()
         .await
         .context("could not read the portal home page")?;
-    let student_name = extract_student_name(&html)?;
+    let mut profile = extract_student_profile(&html)?;
+    profile.photo = fetch_profile_photo(&verify_client, None).await;
     let cookies = jar
         .cookies(&home_url)
         .and_then(|value| value.to_str().ok().map(str::to_owned))
         .filter(|cookies| !cookies.is_empty())
         .ok_or_else(|| anyhow!("portal returned HTTP 200 but no session cookies were received"))?;
 
-    Ok(AuthenticatedSession {
-        cookies,
-        profile: PortalProfile { student_name },
-    })
+    Ok(AuthenticatedSession { cookies, profile })
 }
 
 pub async fn validate_session(cookies: &str) -> Result<Option<PortalProfile>> {
@@ -384,22 +407,132 @@ pub async fn validate_session(cookies: &str) -> Result<Option<PortalProfile>> {
         .text()
         .await
         .context("could not read the portal home page")?;
-    Ok(Some(PortalProfile {
-        student_name: extract_student_name(&html)?,
-    }))
+    let mut profile = extract_student_profile(&html)?;
+    profile.photo = fetch_profile_photo(&client, Some(cookies)).await;
+    Ok(Some(profile))
 }
 
-fn extract_student_name(html: &str) -> Result<Option<String>> {
-    let selector = Selector::parse(
+async fn fetch_profile_photo(client: &Client, cookies: Option<&str>) -> Option<ProfilePhoto> {
+    let mut request = client.get(PROFILE_IMAGE_URL);
+    if let Some(cookies) = cookies {
+        request = request.header(COOKIE, cookies);
+    }
+
+    let photo = async {
+        let response = request
+            .send()
+            .await
+            .context("could not request the student profile photo")?;
+        if response.status().as_u16() != 200 {
+            bail!(
+                "student profile photo endpoint returned HTTP {}",
+                response.status()
+            );
+        }
+
+        let content_type = response
+            .headers()
+            .get(CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.split(';').next())
+            .map(str::trim)
+            .filter(|value| value.starts_with("image/"))
+            .ok_or_else(|| anyhow!("student profile photo response is not an image"))?
+            .to_owned();
+        let bytes = response
+            .bytes()
+            .await
+            .context("could not read the student profile photo")?
+            .to_vec();
+        if bytes.is_empty() {
+            bail!("student profile photo response was empty");
+        }
+
+        Ok::<ProfilePhoto, anyhow::Error>(ProfilePhoto {
+            content_type,
+            bytes,
+        })
+    }
+    .await;
+
+    match photo {
+        Ok(photo) => Some(photo),
+        Err(error) => {
+            eprintln!("UIT portal: could not retrieve student profile photo: {error:#}");
+            None
+        }
+    }
+}
+
+fn extract_student_profile(html: &str) -> Result<PortalProfile> {
+    let document = Html::parse_document(html);
+    let name_selector = Selector::parse(
         "p.text-xs.font-medium.uppercase.tracking-wider.text-muted-foreground + h2.font-heading",
     )
     .map_err(|error| anyhow!("invalid student-name selector: {error}"))?;
+    let details_selector = Selector::parse(
+        "p.text-xs.font-medium.uppercase.tracking-wider.text-muted-foreground + h2 + div span:not([aria-hidden='true'])",
+    )
+    .map_err(|error| anyhow!("invalid student-details selector: {error}"))?;
 
-    Ok(Html::parse_document(html)
-        .select(&selector)
+    let student_name = document
+        .select(&name_selector)
         .next()
         .map(|heading| heading.text().collect::<String>().trim().to_owned())
-        .filter(|name| !name.is_empty()))
+        .filter(|name| !name.is_empty());
+    let details: Vec<String> = document
+        .select(&details_selector)
+        .map(|element| element.text().collect::<String>().trim().to_owned())
+        .filter(|value| !value.is_empty())
+        .collect();
+
+    Ok(PortalProfile {
+        student_name,
+        student_id: details.first().cloned(),
+        student_class: details.get(1).cloned(),
+        major: details.get(2).cloned(),
+        photo: None,
+        dashboard_stats: extract_dashboard_stats_from_document(&document)?,
+    })
+}
+
+fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardStats> {
+    let card_selector = Selector::parse("section[aria-label='Chỉ số tổng quan'] > div")
+        .map_err(|error| anyhow!("invalid dashboard-card selector: {error}"))?;
+    let paragraph_selector = Selector::parse("p")
+        .map_err(|error| anyhow!("invalid dashboard-text selector: {error}"))?;
+
+    let mut stats = DashboardStats::default();
+    for card in document.select(&card_selector) {
+        let mut paragraphs = card.select(&paragraph_selector).map(|paragraph| {
+            paragraph
+                .text()
+                .collect::<String>()
+                .split_whitespace()
+                .collect::<Vec<_>>()
+                .join(" ")
+        });
+        let Some(label) = paragraphs.next() else {
+            continue;
+        };
+        let Some(value) = paragraphs.next() else {
+            continue;
+        };
+
+        match label.to_lowercase().as_str() {
+            "gpa tích lũy" => stats.cumulative_gpa = Some(value),
+            "số tc tích lũy" => {
+                stats.accumulated_credits = Some(value);
+                stats.credits_progress = paragraphs.next();
+                stats.credits_details = paragraphs.next();
+            }
+            "điểm rèn luyện" => stats.conduct_score = Some(value),
+            "gpa học kỳ trước" => stats.previous_semester_gpa = Some(value),
+            _ => {}
+        }
+    }
+
+    Ok(stats)
 }
 
 fn now_unix_seconds() -> Result<u64> {
@@ -413,10 +546,12 @@ fn now_unix_seconds() -> Result<u64> {
 mod tests {
     use super::{
         MAX_KEYRING_BLOB_BYTES, SESSION_ACCOUNT, SecretStore, clear_secret_string,
-        extract_student_name, load_credentials_with, load_session_with, save_login_with,
+        extract_dashboard_stats_from_document, extract_student_profile, load_credentials_with,
+        load_session_with, save_login_with,
     };
     use anyhow::{Result, bail};
     use keyring::Entry;
+    use scraper::Html;
     use std::collections::HashMap;
 
     #[derive(Default)]
@@ -443,16 +578,24 @@ mod tests {
     }
 
     #[test]
-    fn extracts_name_from_the_homepage_greeting() {
+    fn extracts_student_profile_from_the_homepage_greeting() {
         let html = r#"
             <p class="text-xs font-medium uppercase tracking-wider text-muted-foreground">Xin chào,</p>
             <h2 class="font-heading text-2xl font-semibold text-foreground sm:text-3xl">Nguyễn Văn ABCXYZ</h2>
+            <div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-sm text-muted-foreground">
+                <span class="font-mono text-foreground">26520000</span>
+                <span aria-hidden="true">·</span>
+                <span>KTMT2026.1</span>
+                <span aria-hidden="true">·</span>
+                <span>Khoa Kỹ thuật Máy tính</span>
+            </div>
         "#;
 
-        assert_eq!(
-            extract_student_name(html).unwrap().as_deref(),
-            Some("Nguyễn Văn ABCXYZ")
-        );
+        let profile = extract_student_profile(html).unwrap();
+        assert_eq!(profile.student_name.as_deref(), Some("Nguyễn Văn ABCXYZ"));
+        assert_eq!(profile.student_id.as_deref(), Some("26520000"));
+        assert_eq!(profile.major.as_deref(), Some("Khoa Kỹ thuật Máy tính"));
+        assert_eq!(profile.student_class.as_deref(), Some("KTMT2026.1"));
     }
 
     #[test]
@@ -462,13 +605,63 @@ mod tests {
             <h2 class="other-heading">Not the student</h2>
         "#;
 
-        assert_eq!(extract_student_name(html).unwrap(), None);
+        assert_eq!(extract_student_profile(html).unwrap().student_name, None);
+    }
+
+    #[test]
+    fn extracts_score_cards_and_credit_details_from_the_homepage() {
+        let html = r#"
+            <section aria-label="Chỉ số tổng quan">
+                <div><p>GPA tích lũy</p><p>3.25</p></div>
+                <div>
+                    <p>Số TC tích lũy</p>
+                    <p>12 / 128</p>
+                    <p>Đạt 9.4% tín chỉ tốt nghiệp (tạm tính)</p>
+                    <p>Đã học: 0 · ĐTB tích lũy: 0.00</p>
+                </div>
+                <div><p>Điểm rèn luyện</p><p>85</p></div>
+                <div><p>GPA học kỳ trước</p><p>3.50</p></div>
+            </section>
+        "#;
+        let document = Html::parse_document(html);
+        let stats = extract_dashboard_stats_from_document(&document).unwrap();
+
+        assert_eq!(stats.cumulative_gpa.as_deref(), Some("3.25"));
+        assert_eq!(stats.accumulated_credits.as_deref(), Some("12 / 128"));
+        assert_eq!(
+            stats.credits_progress.as_deref(),
+            Some("Đạt 9.4% tín chỉ tốt nghiệp (tạm tính)")
+        );
+        assert_eq!(
+            stats.credits_details.as_deref(),
+            Some("Đã học: 0 · ĐTB tích lũy: 0.00")
+        );
+        assert_eq!(stats.conduct_score.as_deref(), Some("85"));
+        assert_eq!(stats.previous_semester_gpa.as_deref(), Some("3.50"));
+    }
+
+    #[test]
+    fn missing_score_cards_leave_dashboard_stats_empty() {
+        let document = Html::parse_document("<main>No score cards here</main>");
+        let stats = extract_dashboard_stats_from_document(&document).unwrap();
+
+        assert!(stats.cumulative_gpa.is_none());
+        assert!(stats.accumulated_credits.is_none());
+        assert!(stats.conduct_score.is_none());
+        assert!(stats.previous_semester_gpa.is_none());
     }
 
     #[test]
     fn round_trips_small_credentials_and_prefixed_usernames() {
         let mut store = MemoryStore::default();
-        save_login_with(&mut store, "chunks:23520001", "p@ss", "sid=abc", 1_700_000_000).unwrap();
+        save_login_with(
+            &mut store,
+            "chunks:23520001",
+            "p@ss",
+            "sid=abc",
+            1_700_000_000,
+        )
+        .unwrap();
 
         assert_eq!(
             load_credentials_with(&store).unwrap(),
@@ -484,7 +677,14 @@ mod tests {
         let mut store = MemoryStore::default();
         let large_cookies = "session=".to_owned() + &"á".repeat(MAX_KEYRING_BLOB_BYTES + 400);
 
-        save_login_with(&mut store, "23520001", "secret", &large_cookies, 1_800_000_000).unwrap();
+        save_login_with(
+            &mut store,
+            "23520001",
+            "secret",
+            &large_cookies,
+            1_800_000_000,
+        )
+        .unwrap();
         assert!(store.entries.len() > 2);
 
         let loaded = load_session_with(&store).unwrap().unwrap();
@@ -496,7 +696,14 @@ mod tests {
         let loaded = load_session_with(&store).unwrap().unwrap();
         assert_eq!(loaded.cookies, "sid=small");
 
-        save_login_with(&mut store, "23520001", "secret", &large_cookies, 2_000_000_000).unwrap();
+        save_login_with(
+            &mut store,
+            "23520001",
+            "secret",
+            &large_cookies,
+            2_000_000_000,
+        )
+        .unwrap();
         clear_secret_string(&mut store, SESSION_ACCOUNT).unwrap();
         assert!(load_session_with(&store).unwrap().is_none());
         assert_eq!(store.entries.len(), 1);
