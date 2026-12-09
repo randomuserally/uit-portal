@@ -1,4 +1,4 @@
-use gpui::{Image, IntoElement, ObjectFit, div, img, prelude::*, px, rgb, rgba};
+use gpui::{Image, IntoElement, ObjectFit, div, img, prelude::*, px, relative, rgb, rgba};
 use std::sync::Arc;
 
 use crate::api::auth::DashboardStats;
@@ -179,6 +179,24 @@ pub fn dashboard(
                                 .text_color(rgba(0xffffffa3))
                                 .font_weight(gpui::FontWeight::NORMAL)
                                 .child(stats.credits_details.clone().unwrap_or_default()),
+                        )
+                        .child(
+                            div()
+                                .mt(px(4.0))
+                                .w_full()
+                                .h(px(6.0))
+                                .rounded(px(3.0))
+                                .bg(rgb(0x253041))
+                                .overflow_hidden()
+                                .child(
+                                    div()
+                                        .w(relative(
+                                            stats.credits_completion_percent.unwrap_or(0.0) / 100.0,
+                                        ))
+                                        .h_full()
+                                        .rounded(px(3.0))
+                                        .bg(rgb(0x3b82f6)),
+                                ),
                         ),
                 )
                 .child(

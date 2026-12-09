@@ -12,6 +12,7 @@ use gpui::{
     App, AppContext, Application, AssetSource, Bounds, Result, SharedString, WindowBounds,
     WindowOptions, px, size,
 };
+use lucide_static_svg::Icon;
 use rust_embed::RustEmbed;
 use std::borrow::Cow;
 
@@ -23,6 +24,29 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> Result<Option<Cow<'static, [u8]>>> {
         if path.is_empty() {
             return Ok(None);
+        }
+
+        if let Some(icon_path) = path.strip_prefix("lucide-icons/") {
+            let (icon_name, color_state) = icon_path
+                .strip_suffix(".svg")
+                .and_then(|path| path.rsplit_once('-'))
+                .ok_or_else(|| anyhow!("invalid Lucide icon path \"{}\"", path))?;
+            let icon = Icon::all()
+                .iter()
+                .find(|icon| icon.name() == icon_name)
+                .ok_or_else(|| anyhow!("could not find Lucide icon \"{}\"", icon_name))?;
+            let color = match color_state {
+                "active" => "#ffffff",
+                "idle" => "#e4f0f4",
+                _ => {
+                    return Err(anyhow!(
+                        "invalid Lucide icon color state \"{}\"",
+                        color_state
+                    ));
+                }
+            };
+            let svg = icon.svg_str().replace("currentColor", color);
+            return Ok(Some(Cow::Owned(svg.into_bytes())));
         }
 
         Self::get(path)
@@ -78,4 +102,21 @@ fn main() {
         )
         .unwrap();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lucide_assets_use_the_active_and_idle_navigation_colors() {
+        let active = Assets
+            .load("lucide-icons/house-active.svg")
+            .unwrap()
+            .unwrap();
+        let idle = Assets.load("lucide-icons/house-idle.svg").unwrap().unwrap();
+
+        assert!(String::from_utf8_lossy(&active).contains("stroke=\"#ffffff\""));
+        assert!(String::from_utf8_lossy(&idle).contains("stroke=\"#e4f0f4\""));
+    }
 }

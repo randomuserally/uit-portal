@@ -1,24 +1,173 @@
-use std::time::Duration;
+use std::cell::RefCell;
+use std::collections::HashMap;
+use std::rc::Rc;
+use std::time::{Duration, Instant};
 
 use chrono::{Local, Timelike};
 use gpui::{
-    Animation, AnimationExt, BoxShadow, Context, Entity, IntoElement, MouseButton, Pixels, Render,
-    ScrollHandle, ScrollWheelEvent, SharedString, Window, WindowControlArea, div, ease_in_out,
-    point, prelude::*, px, rgb, rgba,
+    Animation, AnimationExt, Bounds, BoxShadow, Context, Entity, IntoElement, MouseButton,
+    MouseMoveEvent, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString, Window,
+    WindowControlArea, div, ease_in_out, point, prelude::*, px, rgb, rgba, svg,
 };
 
 use crate::components::error_dialog::ErrorDialog;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
 use crate::nav::profile::{clear_photo_cache, profile};
+use crate::nav::timetable::TimetablePage;
 use crate::tabs::{SECTIONS, Tab};
+use lucide_static_svg::Icon;
 
 const SIDEBAR_WIDTH: f32 = 240.0;
 const SIDEBAR_BREAKPOINT: f32 = 900.0;
 const SIDEBAR_ANIMATION_DURATION: Duration = Duration::from_millis(280);
 const SIDEBAR_CLOSE_DELAY: Duration = Duration::from_millis(320);
-const LOGIN_SUCCESS_NOTICE_DURATION: Duration = Duration::from_secs(1);
+const LOGIN_SUCCESS_NOTICE_DURATION: Duration = Duration::from_millis(100);
 const AUTH_TRANSITION_DURATION: Duration = Duration::from_millis(100);
+const PAGE_FADE_PHASE_DURATION: Duration = Duration::from_millis(100);
+const TAB_INDICATOR_SPRING_OMEGA: f32 = 22.0;
+const TAB_HOVER_OPACITY_OMEGA: f32 = 24.0;
+const TAB_HOVER_GAP_GRACE: Duration = Duration::from_millis(60);
+
+fn tab_icon(tab: Tab) -> Icon {
+    match tab {
+        Tab::TrangChu => Icon::House,
+        Tab::HoSoCaNhan => Icon::CircleUserRound,
+        Tab::ThoiKhoaBieu => Icon::CalendarDays,
+        Tab::BangDiem => Icon::GraduationCap,
+        Tab::DiemRenLuyen => Icon::Award,
+        Tab::KhoaLuanTotNghiep => Icon::BookOpen,
+        Tab::DangKyXetTotNghiep => Icon::FileCheck,
+        Tab::LichThi => Icon::CalendarCheck2,
+        Tab::LichCoiThi => Icon::Eye,
+        Tab::LichSinhHoat => Icon::UsersRound,
+        Tab::PhieuKhaoSat => Icon::ClipboardList,
+        Tab::HoanThiVaThiLai => Icon::RotateCcw,
+        Tab::PhucKhaoDiem => Icon::FileSearch,
+        Tab::GiayXacNhan => Icon::FileText,
+        Tab::XacNhanChungChi => Icon::BadgeCheck,
+        Tab::DangKyBangDiem => Icon::ScrollText,
+        Tab::HocPhi => Icon::Wallet,
+        Tab::GiaHanHocPhi => Icon::CalendarClock,
+        Tab::HocBong => Icon::HandCoins,
+        Tab::DangKyGuiXe => Icon::CarFront,
+        Tab::DangKyNgoaiTru => Icon::House,
+        Tab::DangKyKhamSucKhoe => Icon::HeartPulse,
+    }
+}
+
+#[derive(Default)]
+struct TabLayouts {
+    container_y: Pixels,
+    tabs: HashMap<Tab, Bounds<Pixels>>,
+}
+
+impl TabLayouts {
+    fn bounds_to_relative(&self, bounds: &Bounds<Pixels>) -> (f32, f32) {
+        (
+            f32::from(bounds.origin.y - self.container_y),
+            f32::from(bounds.size.height),
+        )
+    }
+
+    fn relative_rect(&self, tab: Tab) -> Option<(f32, f32)> {
+        self.tabs
+            .get(&tab)
+            .map(|bounds| self.bounds_to_relative(bounds))
+    }
+
+    fn tab_at_point(&self, pos: Point<Pixels>) -> Option<(Tab, f32, f32)> {
+        self.tabs.iter().find_map(|(&tab, bounds)| {
+            bounds.contains(&pos).then(|| {
+                let (y, h) = self.bounds_to_relative(bounds);
+                (tab, y, h)
+            })
+        })
+    }
+}
+
+#[derive(Default)]
+struct SlidingIndicator {
+    visible: bool,
+    y: f32,
+    velocity_y: f32,
+    target_y: f32,
+    h: f32,
+    target_h: f32,
+    opacity: f32,
+    target_opacity: f32,
+}
+
+impl SlidingIndicator {
+    fn snap_to(&mut self, y: f32, h: f32) {
+        self.visible = true;
+        self.y = y;
+        self.velocity_y = 0.0;
+        self.target_y = y;
+        self.h = h;
+        self.target_h = h;
+    }
+
+    fn set_target(&mut self, y: f32, h: f32) {
+        self.visible = true;
+        self.target_y = y;
+        self.target_h = h;
+    }
+
+    fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    /// Advances the spring and opacity by `dt` seconds. Returns `true` if still animating.
+    fn step(&mut self, dt: f32, spring_omega: f32, opacity_omega: f32) -> bool {
+        if !self.visible {
+            return false;
+        }
+
+        // Critically-damped spring: starts from rest with ease-in acceleration,
+        // preserves momentum across rapid target changes, and settles without overshoot.
+        let diff_y = self.y - self.target_y;
+        let temp_y = (self.velocity_y + spring_omega * diff_y) * dt;
+        let exp_y = (-spring_omega * dt).exp();
+        self.y = self.target_y + (diff_y + temp_y) * exp_y;
+        self.velocity_y = (self.velocity_y - spring_omega * temp_y) * exp_y;
+
+        let alpha_h = 1.0 - (-spring_omega * dt).exp();
+        self.h += (self.target_h - self.h) * alpha_h;
+
+        let alpha_opacity = 1.0 - (-opacity_omega * dt).exp();
+        self.opacity += (self.target_opacity - self.opacity) * alpha_opacity;
+
+        let y_done = (self.y - self.target_y).abs() < 0.2 && self.velocity_y.abs() < 1.0;
+        let h_done = (self.h - self.target_h).abs() < 0.2;
+        let opacity_done = (self.opacity - self.target_opacity).abs() < 0.005;
+
+        if y_done && h_done && opacity_done {
+            self.y = self.target_y;
+            self.velocity_y = 0.0;
+            self.h = self.target_h;
+            self.opacity = self.target_opacity;
+            if self.target_opacity == 0.0 {
+                self.visible = false;
+            }
+            false
+        } else {
+            true
+        }
+    }
+
+    fn render(&self, color: u32) -> impl IntoElement {
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .top(px(self.y))
+            .h(px(self.h))
+            .rounded(px(8.0))
+            .bg(rgb(color))
+            .opacity(self.opacity)
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum AuthTransition {
@@ -31,11 +180,15 @@ enum AuthTransition {
 
 pub struct SidebarApp {
     login_page: Entity<LoginPage>,
+    timetable_page: Entity<TimetablePage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
     auth_transition: AuthTransition,
     auth_transition_id: u64,
     active_tab: Tab,
+    displayed_tab: Tab,
+    page_opacity: f32,
+    page_transitioning: bool,
     current_time: String,
     sidebar_open: bool,
     sidebar_visible: bool,
@@ -44,11 +197,20 @@ pub struct SidebarApp {
     sidebar_scroll_target: Pixels,
     sidebar_scroll_animating: bool,
     login_image_cache_released: bool,
+    tab_layouts: Rc<RefCell<TabLayouts>>,
+    last_sidebar_mouse_pos: Option<Point<Pixels>>,
+    hovered_tab: Option<Tab>,
+    hover_leave_pending_since: Option<Instant>,
+    hover_indicator: SlidingIndicator,
+    active_indicator: SlidingIndicator,
+    indicator_animating: bool,
+    indicator_last_frame: Option<Instant>,
 }
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let login_page = cx.new(LoginPage::new);
+        let timetable_page = cx.new(TimetablePage::new);
         let error_dialog = cx.new(ErrorDialog::new);
         cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
@@ -143,11 +305,15 @@ impl SidebarApp {
         let app = Self {
             current_time: Local::now().format("%H:%M").to_string(),
             login_page,
+            timetable_page,
             error_dialog,
             last_login_error_sequence: 0,
             auth_transition: AuthTransition::Login,
             auth_transition_id: 0,
             active_tab: Tab::default(),
+            displayed_tab: Tab::default(),
+            page_opacity: 1.0,
+            page_transitioning: false,
             sidebar_open: false,
             sidebar_visible: false,
             sidebar_animation_id: 0,
@@ -155,6 +321,14 @@ impl SidebarApp {
             sidebar_scroll_target: px(0.0),
             sidebar_scroll_animating: false,
             login_image_cache_released: false,
+            tab_layouts: Rc::new(RefCell::new(TabLayouts::default())),
+            last_sidebar_mouse_pos: None,
+            hovered_tab: None,
+            hover_leave_pending_since: None,
+            hover_indicator: SlidingIndicator::default(),
+            active_indicator: SlidingIndicator::default(),
+            indicator_animating: false,
+            indicator_last_frame: None,
         };
 
         cx.spawn(async move |this, cx| {
@@ -185,10 +359,12 @@ impl SidebarApp {
         area: WindowControlArea,
         content: impl IntoElement,
         hover_color: u32,
+        compact: bool,
     ) -> impl IntoElement {
         div()
-            .w(px(46.0))
+            .w(px(if compact { 34.0 } else { 46.0 }))
             .h_full()
+            .flex_shrink_0()
             .flex()
             .items_center()
             .justify_center()
@@ -202,6 +378,7 @@ impl SidebarApp {
         maximized: bool,
         sidebar_detached: bool,
         login: bool,
+        compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let title_color = rgb(0xe4f0f4);
@@ -209,6 +386,7 @@ impl SidebarApp {
 
         div()
             .w_full()
+            .min_w(px(0.0))
             .h(px(40.0))
             .flex_shrink_0()
             .flex()
@@ -220,8 +398,9 @@ impl SidebarApp {
             .when(sidebar_detached, |this| {
                 this.child(
                     div()
-                        .w(px(46.0))
+                        .w(px(if compact { 36.0 } else { 46.0 }))
                         .h_full()
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .justify_center()
@@ -236,6 +415,7 @@ impl SidebarApp {
                                     this.sidebar_animation_id.wrapping_add(1);
 
                                 if !this.sidebar_open {
+                                    this.clear_hovered_tab(cx);
                                     let animation_id = this.sidebar_animation_id;
                                     cx.spawn(async move |this, cx| {
                                         cx.background_executor().timer(SIDEBAR_CLOSE_DELAY).await;
@@ -246,6 +426,7 @@ impl SidebarApp {
                                                     && this.sidebar_animation_id == animation_id
                                                 {
                                                     this.sidebar_visible = false;
+                                                    this.reset_tab_indicators();
                                                     cx.notify();
                                                 }
                                             })
@@ -270,6 +451,7 @@ impl SidebarApp {
             .child(
                 div()
                     .flex_1()
+                    .min_w(px(0.0))
                     .h_full()
                     .px(px(8.0))
                     .flex()
@@ -278,6 +460,10 @@ impl SidebarApp {
                     .window_control_area(WindowControlArea::Drag)
                     .child(
                         div()
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(title_color)
@@ -292,13 +478,14 @@ impl SidebarApp {
                 this.child(
                     div()
                         .id("titlebar-logout")
-                        .px(px(10.0))
+                        .px(px(if compact { 6.0 } else { 10.0 }))
                         .py(px(4.0))
                         .mr(px(4.0))
+                        .flex_shrink_0()
                         .rounded(px(5.0))
                         .border_1()
                         .border_color(rgb(0x1f3149))
-                        .text_size(px(12.0))
+                        .text_size(px(if compact { 10.0 } else { 12.0 }))
                         .font_weight(gpui::FontWeight::MEDIUM)
                         .text_color(icon_color)
                         .cursor_pointer()
@@ -309,14 +496,15 @@ impl SidebarApp {
                                 this.logout(window, cx);
                             }),
                         )
-                        .child("Đăng xuất"),
+                        .child(if compact { "Thoát" } else { "Đăng xuất" }),
                 )
             })
-            .when(!login, |this| {
+            .when(!login && !compact, |this| {
                 this.child(
                     div()
                         .h_full()
                         .px(px(14.0))
+                        .flex_shrink_0()
                         .flex()
                         .items_center()
                         .text_size(px(13.0))
@@ -330,6 +518,7 @@ impl SidebarApp {
                 WindowControlArea::Min,
                 div().w(px(10.0)).h(px(1.0)).bg(icon_color),
                 0x26374a,
+                compact,
             ))
             .child(Self::titlebar_button(
                 WindowControlArea::Max,
@@ -369,22 +558,206 @@ impl SidebarApp {
                         .into_any_element()
                 },
                 0x26374a,
+                compact,
             ))
             .child(Self::titlebar_button(
                 WindowControlArea::Close,
                 div().text_size(px(19.0)).text_color(title_color).child("×"),
                 0xc42b3b,
+                compact,
             ))
     }
 
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let changed = self.active_tab != tab;
         self.active_tab = tab;
+        if let Some((target_y, target_h)) = self.tab_layouts.borrow().relative_rect(tab) {
+            if self.active_indicator.visible {
+                self.active_indicator.set_target(target_y, target_h);
+                self.indicator_animating = true;
+            } else {
+                self.active_indicator.snap_to(target_y, target_h);
+                self.active_indicator.opacity = 1.0;
+                self.active_indicator.target_opacity = 1.0;
+            }
+        }
+        if changed {
+            self.animate_page_transition(cx);
+        }
+        if tab == Tab::ThoiKhoaBieu {
+            self.timetable_page.update(cx, |page, cx| page.load(cx));
+        }
         cx.notify();
+    }
+
+    fn animate_page_transition(&mut self, cx: &mut Context<Self>) {
+        if self.page_transitioning {
+            return;
+        }
+
+        self.page_transitioning = true;
+        cx.spawn(async move |this, cx| {
+            let mut last_frame = Instant::now();
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(16))
+                    .await;
+
+                let elapsed = last_frame.elapsed().as_secs_f32();
+                last_frame = Instant::now();
+                let step = (elapsed / PAGE_FADE_PHASE_DURATION.as_secs_f32()).min(1.0);
+                let finished = match this.update(cx, |this, cx| {
+                    if this.displayed_tab != this.active_tab {
+                        this.page_opacity = (this.page_opacity - step).max(0.0);
+                        if this.page_opacity == 0.0 {
+                            this.displayed_tab = this.active_tab;
+                        }
+                    } else {
+                        this.page_opacity = (this.page_opacity + step).min(1.0);
+                    }
+
+                    let finished =
+                        this.displayed_tab == this.active_tab && this.page_opacity == 1.0;
+                    if finished {
+                        this.page_transitioning = false;
+                    }
+                    cx.notify();
+                    finished
+                }) {
+                    Ok(finished) => finished,
+                    Err(_) => break,
+                };
+
+                if finished {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn sync_hover_target_from_point(&mut self, pos: Point<Pixels>) -> bool {
+        if let Some((tab, target_y, target_h)) = self.tab_layouts.borrow().tab_at_point(pos) {
+            let had_pending_leave = self.hover_leave_pending_since.take().is_some();
+            if self.hovered_tab == Some(tab)
+                && self.hover_indicator.target_opacity == 1.0
+                && (self.hover_indicator.target_y - target_y).abs() < 0.1
+                && (self.hover_indicator.target_h - target_h).abs() < 0.1
+            {
+                return had_pending_leave;
+            }
+
+            if !self.hover_indicator.visible || self.hover_indicator.opacity <= 0.01 {
+                self.hover_indicator.snap_to(target_y, target_h);
+            } else {
+                self.hover_indicator.set_target(target_y, target_h);
+            }
+
+            self.hovered_tab = Some(tab);
+            self.hover_indicator.target_opacity = 1.0;
+            self.indicator_animating = true;
+            return true;
+        }
+
+        if self.hover_indicator.visible
+            && self.hover_indicator.target_opacity > 0.0
+            && self.hover_leave_pending_since.is_none()
+        {
+            self.hover_leave_pending_since = Some(Instant::now());
+            self.indicator_animating = true;
+            return true;
+        }
+
+        false
+    }
+
+    fn clear_hovered_tab(&mut self, cx: &mut Context<Self>) {
+        self.last_sidebar_mouse_pos = None;
+        self.hover_leave_pending_since = None;
+        self.hovered_tab = None;
+        if self.hover_indicator.visible && self.hover_indicator.target_opacity > 0.0 {
+            self.hover_indicator.target_opacity = 0.0;
+            self.indicator_animating = true;
+            cx.notify();
+        }
+    }
+
+    fn step_tab_indicators(&mut self, window: &mut Window, sidebar_shown: bool) {
+        if let Some(pos) = self.last_sidebar_mouse_pos {
+            self.sync_hover_target_from_point(pos);
+        }
+
+        if sidebar_shown {
+            if let Some((target_y, target_h)) =
+                self.tab_layouts.borrow().relative_rect(self.active_tab)
+            {
+                if !self.active_indicator.visible {
+                    self.active_indicator.snap_to(target_y, target_h);
+                    self.active_indicator.opacity = 1.0;
+                    self.active_indicator.target_opacity = 1.0;
+                } else if (self.active_indicator.target_y - target_y).abs() >= 0.1
+                    || (self.active_indicator.target_h - target_h).abs() >= 0.1
+                {
+                    self.active_indicator.set_target(target_y, target_h);
+                    self.indicator_animating = true;
+                }
+            } else {
+                // Layouts are populated on the first prepaint; request one frame so the
+                // active indicator initializes cleanly without sliding from (0, 0).
+                window.request_animation_frame();
+            }
+        }
+
+        if let Some(since) = self.hover_leave_pending_since
+            && since.elapsed() >= TAB_HOVER_GAP_GRACE
+        {
+            self.hover_leave_pending_since = None;
+            self.hovered_tab = None;
+            self.hover_indicator.target_opacity = 0.0;
+        }
+
+        if !self.indicator_animating && self.hover_leave_pending_since.is_none() {
+            return;
+        }
+
+        let now = Instant::now();
+        let dt = self
+            .indicator_last_frame
+            .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
+            .unwrap_or(1.0 / 60.0);
+
+        let hover_animating =
+            self.hover_indicator
+                .step(dt, TAB_INDICATOR_SPRING_OMEGA, TAB_HOVER_OPACITY_OMEGA);
+        let active_animating =
+            self.active_indicator
+                .step(dt, TAB_INDICATOR_SPRING_OMEGA, TAB_HOVER_OPACITY_OMEGA);
+
+        self.indicator_animating =
+            hover_animating || active_animating || self.hover_leave_pending_since.is_some();
+
+        if self.indicator_animating {
+            self.indicator_last_frame = Some(now);
+            window.request_animation_frame();
+        } else {
+            self.indicator_last_frame = None;
+        }
+    }
+
+    fn reset_tab_indicators(&mut self) {
+        self.last_sidebar_mouse_pos = None;
+        self.hovered_tab = None;
+        self.hover_leave_pending_since = None;
+        self.hover_indicator.reset();
+        self.active_indicator.reset();
+        self.indicator_animating = false;
+        self.indicator_last_frame = None;
     }
 
     fn logout(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = false;
         self.sidebar_visible = false;
+        self.reset_tab_indicators();
         self.login_image_cache_released = false;
         self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
         self.auth_transition = AuthTransition::Login;
@@ -398,10 +771,18 @@ impl SidebarApp {
         let is_active = self.active_tab == tab;
 
         let (bg_color, text_color) = if is_active {
-            (rgb(0x0a627d), rgb(0xffffff))
+            let fallback_bg = if self.active_indicator.visible {
+                rgba(0x00000000)
+            } else {
+                rgb(0x0a627d).into()
+            };
+            (fallback_bg, rgb(0xffffff))
         } else {
             (rgba(0x00000000), rgb(0xe4f0f4))
         };
+
+        let icon_state = if is_active { "active" } else { "idle" };
+        let icon_path = format!("lucide-icons/{}-{}.svg", tab_icon(tab).name(), icon_state);
 
         div()
             .font_family("Be Vietnam Pro")
@@ -417,16 +798,31 @@ impl SidebarApp {
             .whitespace_nowrap()
             .text_ellipsis()
             .cursor_pointer()
-            .when(!is_active, |this| {
-                this.hover(|style| style.bg(rgb(0x125774)))
-            })
+            .flex()
+            .items_center()
+            .gap(px(10.0))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
                     this.select_tab(tab, cx);
                 }),
             )
-            .child(tab.label())
+            .child(
+                svg()
+                    .path(icon_path)
+                    .text_color(text_color)
+                    .w(px(16.0))
+                    .h(px(16.0))
+                    .flex_shrink_0(),
+            )
+            .child(
+                div()
+                    .min_w(px(0.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(tab.label()),
+            )
             .into_any_element()
     }
 
@@ -452,6 +848,17 @@ impl SidebarApp {
                     .flex_1()
                     .overflow_y_scroll()
                     .track_scroll(&self.sidebar_scroll)
+                    .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                        this.last_sidebar_mouse_pos = Some(event.position);
+                        if this.sync_hover_target_from_point(event.position) {
+                            cx.notify();
+                        }
+                    }))
+                    .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                        if !*hovered {
+                            this.clear_hovered_tab(cx);
+                        }
+                    }))
                     .on_scroll_wheel(cx.listener(|this, event: &ScrollWheelEvent, window, cx| {
                         let delta = event.delta.pixel_delta(window.line_height());
                         let delta_y = if delta.y == px(0.0) { delta.x } else { delta.y };
@@ -521,25 +928,53 @@ impl SidebarApp {
                     }))
                     .px(px(12.0))
                     .py(px(8.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(4.0))
-                    .children(SECTIONS.iter().map(|(header, tabs)| {
+                    .child(
                         div()
+                            .relative()
+                            .w_full()
                             .flex()
                             .flex_col()
-                            .gap(px(2.0))
-                            .mt(px(12.0))
-                            .child(
+                            .gap(px(4.0))
+                            .on_children_prepainted({
+                                let tab_layouts = Rc::clone(&self.tab_layouts);
+                                move |bounds, _, _| {
+                                    if let Some(anchor) = bounds.first() {
+                                        tab_layouts.borrow_mut().container_y = anchor.origin.y;
+                                    }
+                                }
+                            })
+                            .child(div().absolute().top_0().left_0().w_0().h_0())
+                            .when(self.hover_indicator.visible, |this| {
+                                this.child(self.hover_indicator.render(0x0a394d))
+                            })
+                            .when(self.active_indicator.visible, |this| {
+                                this.child(self.active_indicator.render(0x0a627d))
+                            })
+                            .children(SECTIONS.iter().map(|(header, tabs)| {
+                                let tab_layouts = Rc::clone(&self.tab_layouts);
                                 div()
-                                    .px(px(12.0))
-                                    .pb(px(4.0))
-                                    .text_size(px(11.0))
-                                    .text_color(rgb(0xb7d4df))
-                                    .child(*header),
-                            )
-                            .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
-                    })),
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .mt(px(12.0))
+                                    .on_children_prepainted(move |bounds, _, _| {
+                                        let mut layouts = tab_layouts.borrow_mut();
+                                        for (&tab, &bound) in tabs.iter().zip(bounds.iter().skip(1))
+                                        {
+                                            layouts.tabs.insert(tab, bound);
+                                        }
+                                    })
+                                    .child(
+                                        div()
+                                            .px(px(12.0))
+                                            .pb(px(4.0))
+                                            .text_size(px(11.0))
+                                            .text_color(rgb(0xb7d4df))
+                                            .child(*header),
+                                    )
+                                    .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
+                            })),
+                    ),
             )
             .into_any_element()
     }
@@ -576,14 +1011,21 @@ impl Render for SidebarApp {
                 login_page.dashboard_stats(),
             )
         };
-        let screen = if !auth_ready
+
+        let showing_login = !auth_ready
             || !authenticated
             || matches!(
                 self.auth_transition,
                 AuthTransition::Login
                     | AuthTransition::LoginSuccessNotice
                     | AuthTransition::FadingOutLogin
-            ) {
+            );
+        let viewport_width = window.viewport_size().width;
+        let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+        let sidebar_shown = !showing_login && (!sidebar_detached || self.sidebar_visible);
+        self.step_tab_indicators(window, sidebar_shown);
+
+        let screen = if showing_login {
             let login = self.login_page.clone().into_any_element();
             if self.auth_transition == AuthTransition::LoginSuccessNotice {
                 div()
@@ -629,18 +1071,14 @@ impl Render for SidebarApp {
         } else {
             let viewport_width = window.viewport_size().width;
             let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+            let compact_titlebar = viewport_width < px(520.0);
             let dashboard_narrow = viewport_width < px(1150.0);
 
-            let content = div()
-                .id("main-content-scroll")
-                .flex_1()
-                .flex_shrink()
-                .overflow_y_scroll()
-                .px(px(24.0))
-                .py(px(24.0))
-                .text_size(px(22.0))
-                .text_color(rgb(0x123044))
-                .child(match self.active_tab {
+            let page = div()
+                .id("page-transition-content")
+                .w_full()
+                .opacity(self.page_opacity)
+                .child(match self.displayed_tab {
                     Tab::TrangChu => dashboard(
                         dashboard_narrow,
                         &student_name,
@@ -652,6 +1090,7 @@ impl Render for SidebarApp {
                     )
                     .into_any_element(),
                     Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
+                    Tab::ThoiKhoaBieu => self.timetable_page.clone().into_any_element(),
                     tab => div()
                         .w_full()
                         .flex()
@@ -662,18 +1101,36 @@ impl Render for SidebarApp {
                         .into_any_element(),
                 });
 
+            let content = div()
+                .id("main-content-scroll")
+                .flex_1()
+                .w_full()
+                .min_w(px(0.0))
+                .min_h(px(0.0))
+                .overflow_x_hidden()
+                .overflow_y_scroll()
+                .px(px(24.0))
+                .py(px(24.0))
+                .text_size(px(22.0))
+                .text_color(rgb(0x123044))
+                .child(page);
+
             let content = if sidebar_detached {
                 div()
                     .relative()
                     .size_full()
+                    .overflow_hidden()
                     .flex()
                     .flex_col()
                     .bg(rgb(0x0c1322))
-                    .child(self.titlebar(window.is_maximized(), true, false, cx))
+                    .child(self.titlebar(window.is_maximized(), true, false, compact_titlebar, cx))
                     .child(
                         div()
                             .relative()
                             .flex_1()
+                            .min_w(px(0.0))
+                            .min_h(px(0.0))
+                            .overflow_hidden()
                             .flex()
                             .flex_row()
                             .w_full()
@@ -714,6 +1171,7 @@ impl Render for SidebarApp {
                 div()
                     .relative()
                     .size_full()
+                    .overflow_hidden()
                     .flex()
                     .flex_row()
                     .bg(rgb(0x0c1322))
@@ -721,10 +1179,18 @@ impl Render for SidebarApp {
                     .child(
                         div()
                             .flex_1()
+                            .min_w(px(0.0))
                             .h_full()
+                            .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .child(self.titlebar(window.is_maximized(), false, false, cx))
+                            .child(self.titlebar(
+                                window.is_maximized(),
+                                false,
+                                false,
+                                compact_titlebar,
+                                cx,
+                            ))
                             .child(content),
                     )
                     .into_any_element()
@@ -761,7 +1227,13 @@ impl Render for SidebarApp {
                 .size_full()
                 .flex()
                 .flex_col()
-                .child(self.titlebar(window.is_maximized(), false, true, cx))
+                .child(self.titlebar(
+                    window.is_maximized(),
+                    false,
+                    true,
+                    window.viewport_size().width < px(520.0),
+                    cx,
+                ))
                 .child(div().relative().flex_1().child(screen))
         } else {
             div().relative().size_full().child(screen)

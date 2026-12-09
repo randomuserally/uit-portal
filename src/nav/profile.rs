@@ -1,10 +1,5 @@
+use gpui::{App, Image, ImageFormat, IntoElement, Window, div, img, prelude::*, px, rgb};
 use std::sync::{Arc, OnceLock};
-use std::time::Duration;
-
-use gpui::{
-    Animation, AnimationExt, App, Image, ImageFormat, IntoElement, Window, div, ease_out_quint,
-    img, prelude::*, px, rgb,
-};
 
 const PANEL_COLOR: u32 = 0x0f1420;
 const PANEL_BORDER: u32 = 0x0d3d52;
@@ -85,10 +80,5 @@ pub fn profile(narrow: bool) -> impl IntoElement {
                             ),
                         ),
                 ),
-        )
-        .with_animation(
-            "profile-card-enter",
-            Animation::new(Duration::from_millis(400)).with_easing(ease_out_quint()),
-            |card, progress| card.opacity(progress),
         )
 }

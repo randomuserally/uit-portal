@@ -51,6 +51,7 @@ pub struct DashboardStats {
     pub accumulated_credits: Option<String>,
     pub credits_progress: Option<String>,
     pub credits_details: Option<String>,
+    pub credits_completion_percent: Option<f32>,
     pub conduct_score: Option<String>,
     pub previous_semester_gpa: Option<String>,
 }
@@ -501,6 +502,8 @@ fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardSta
         .map_err(|error| anyhow!("invalid dashboard-card selector: {error}"))?;
     let paragraph_selector = Selector::parse("p")
         .map_err(|error| anyhow!("invalid dashboard-text selector: {error}"))?;
+    let progress_selector = Selector::parse("div[style*='width']")
+        .map_err(|error| anyhow!("invalid dashboard-progress selector: {error}"))?;
 
     let mut stats = DashboardStats::default();
     for card in document.select(&card_selector) {
@@ -525,6 +528,10 @@ fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardSta
                 stats.accumulated_credits = Some(value);
                 stats.credits_progress = paragraphs.next();
                 stats.credits_details = paragraphs.next();
+                stats.credits_completion_percent = card
+                    .select(&progress_selector)
+                    .find_map(|element| element.value().attr("style"))
+                    .and_then(parse_width_percentage);
             }
             "điểm rèn luyện" => stats.conduct_score = Some(value),
             "gpa học kỳ trước" => stats.previous_semester_gpa = Some(value),
@@ -533,6 +540,18 @@ fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardSta
     }
 
     Ok(stats)
+}
+
+fn parse_width_percentage(style: &str) -> Option<f32> {
+    let width = style.split(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        property
+            .trim()
+            .eq_ignore_ascii_case("width")
+            .then(|| value.trim().strip_suffix('%'))?
+    })?;
+    let percentage = width.parse::<f32>().ok()?;
+    percentage.is_finite().then(|| percentage.clamp(0.0, 100.0))
 }
 
 fn now_unix_seconds() -> Result<u64> {
@@ -618,6 +637,7 @@ mod tests {
                     <p>12 / 128</p>
                     <p>Đạt 9.4% tín chỉ tốt nghiệp (tạm tính)</p>
                     <p>Đã học: 0 · ĐTB tích lũy: 0.00</p>
+                    <div style="width: 9.4%"></div>
                 </div>
                 <div><p>Điểm rèn luyện</p><p>85</p></div>
                 <div><p>GPA học kỳ trước</p><p>3.50</p></div>
@@ -636,6 +656,7 @@ mod tests {
             stats.credits_details.as_deref(),
             Some("Đã học: 0 · ĐTB tích lũy: 0.00")
         );
+        assert_eq!(stats.credits_completion_percent, Some(9.4));
         assert_eq!(stats.conduct_score.as_deref(), Some("85"));
         assert_eq!(stats.previous_semester_gpa.as_deref(), Some("3.50"));
     }
