@@ -29,6 +29,7 @@ pub enum Tab {
     DangKyGuiXe,
     DangKyNgoaiTru,
     DangKyKhamSucKhoe,
+    BangThong,
 }
 
 impl Tab {
@@ -56,6 +57,7 @@ impl Tab {
             Self::DangKyGuiXe => "Đăng ký gửi xe",
             Self::DangKyNgoaiTru => "Đăng ký ngoại trú & tạm trú",
             Self::DangKyKhamSucKhoe => "Đăng ký khám sức khỏe",
+            Self::BangThong => "Băng thông",
         }
     }
 }
@@ -88,6 +90,7 @@ pub const SECTIONS: &[(&str, &[Tab])] = &[
             Tab::DangKyGuiXe,
             Tab::DangKyNgoaiTru,
             Tab::DangKyKhamSucKhoe,
+            Tab::BangThong,
         ],
     ),
 ];

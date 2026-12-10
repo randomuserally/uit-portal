@@ -19,6 +19,8 @@ use url::Url;
 const SERVICE: &str = "uit-portal";
 const CREDENTIALS_ACCOUNT: &str = "credentials";
 const SESSION_ACCOUNT: &str = "session";
+const CONDUCT_SCORE_COOKIE_ACCOUNT: &str = "conduct-score-cookie";
+const NMS_SESSION_ACCOUNT: &str = "nms-session";
 const RAW_SECRET_PREFIX: &[u8] = b"raw:";
 const CHUNKED_SECRET_PREFIX: &[u8] = b"chunks:";
 // Windows Credential Manager rejects blobs over 2560 bytes (`CRED_MAX_CREDENTIAL_BLOB_SIZE`).
@@ -33,6 +35,13 @@ pub const INVALID_CREDENTIALS_MESSAGE: &str =
 #[derive(Clone)]
 pub struct SavedSession {
     pub cookies: String,
+    pub expires_at: u64,
+}
+
+#[derive(Clone)]
+pub struct SavedNmsSession {
+    pub username: String,
+    pub token: String,
     pub expires_at: u64,
 }
 
@@ -249,6 +258,59 @@ fn load_session_with(store: &impl SecretStore) -> Result<Option<SavedSession>> {
     }))
 }
 
+fn load_nms_session_with(store: &impl SecretStore) -> Result<Option<SavedNmsSession>> {
+    let Some(stored) = load_secret_string(store, NMS_SESSION_ACCOUNT)
+        .context("could not read the NMS session from the keyring")?
+    else {
+        return Ok(None);
+    };
+
+    let mut fields = stored.splitn(3, '\n');
+    let expires_at = fields
+        .next()
+        .ok_or_else(|| anyhow!("stored NMS session is malformed"))?
+        .parse::<u64>()
+        .context("stored NMS session expiry is malformed")?;
+    let username = fields
+        .next()
+        .filter(|username| !username.is_empty())
+        .ok_or_else(|| anyhow!("stored NMS session username is missing"))?;
+    let token = fields
+        .next()
+        .filter(|token| !token.is_empty())
+        .ok_or_else(|| anyhow!("stored NMS session token is missing"))?;
+
+    Ok(Some(SavedNmsSession {
+        username: username.to_owned(),
+        token: token.to_owned(),
+        expires_at,
+    }))
+}
+
+fn save_nms_session_with(
+    store: &mut impl SecretStore,
+    username: &str,
+    token: &str,
+    expires_at: u64,
+) -> Result<SavedNmsSession> {
+    if username.trim().is_empty() || token.trim().is_empty() {
+        bail!("NMS session username and token must not be empty");
+    }
+
+    store_secret_string(
+        store,
+        NMS_SESSION_ACCOUNT,
+        &format!("{expires_at}\n{username}\n{token}"),
+    )
+    .context("could not securely store the NMS session token")?;
+
+    Ok(SavedNmsSession {
+        username: username.to_owned(),
+        token: token.to_owned(),
+        expires_at,
+    })
+}
+
 fn save_login_with(
     store: &mut impl SecretStore,
     username: &str,
@@ -279,6 +341,40 @@ pub fn load_session() -> Result<Option<SavedSession>> {
     load_session_with(&KeyringSecretStore)
 }
 
+pub fn load_nms_session() -> Result<Option<SavedNmsSession>> {
+    load_nms_session_with(&KeyringSecretStore)
+}
+
+pub fn save_nms_session(username: &str, token: &str) -> Result<SavedNmsSession> {
+    let expires_at = now_unix_seconds()?
+        .checked_add(18 * 60 * 60)
+        .ok_or_else(|| anyhow!("NMS session expiry is out of range"))?;
+    save_nms_session_with(&mut KeyringSecretStore, username, token, expires_at)
+}
+
+pub fn clear_nms_session() -> Result<()> {
+    clear_secret_string(&mut KeyringSecretStore, NMS_SESSION_ACCOUNT)
+        .context("could not clear the NMS session")
+}
+
+pub fn save_conduct_score_cookie(cookie: &str) -> Result<()> {
+    if cookie.trim().is_empty() {
+        bail!("conduct-score session cookie is empty");
+    }
+
+    store_secret_string(
+        &mut KeyringSecretStore,
+        CONDUCT_SCORE_COOKIE_ACCOUNT,
+        cookie,
+    )
+    .context("could not securely store the conduct-score session cookie")
+}
+
+pub fn load_conduct_score_cookie() -> Result<Option<String>> {
+    load_secret_string(&KeyringSecretStore, CONDUCT_SCORE_COOKIE_ACCOUNT)
+        .context("could not read the conduct-score session cookie from the keyring")
+}
+
 pub fn save_login(username: &str, password: &str, cookies: &str) -> Result<SavedSession> {
     let expires_at = now_unix_seconds()?
         .checked_add(SESSION_SECONDS)
@@ -294,7 +390,12 @@ pub fn save_login(username: &str, password: &str, cookies: &str) -> Result<Saved
 
 pub fn clear_session() -> Result<()> {
     clear_secret_string(&mut KeyringSecretStore, SESSION_ACCOUNT)
-        .context("could not clear the expired session")
+        .context("could not clear the expired session")?;
+    clear_nms_session()?;
+    clear_secret_string(&mut KeyringSecretStore, CONDUCT_SCORE_COOKIE_ACCOUNT)
+        .context("could not clear the conduct-score session cookie")?;
+    clear_secret_string(&mut KeyringSecretStore, CONDUCT_SCORE_COOKIE_ACCOUNT)
+        .context("could not clear the conduct-score session cookie")
 }
 
 pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSession> {
@@ -564,9 +665,10 @@ fn now_unix_seconds() -> Result<u64> {
 #[cfg(test)]
 mod tests {
     use super::{
-        MAX_KEYRING_BLOB_BYTES, SESSION_ACCOUNT, SecretStore, clear_secret_string,
-        extract_dashboard_stats_from_document, extract_student_profile, load_credentials_with,
-        load_session_with, save_login_with,
+        MAX_KEYRING_BLOB_BYTES, NMS_SESSION_ACCOUNT, SESSION_ACCOUNT, SecretStore,
+        clear_secret_string, extract_dashboard_stats_from_document, extract_student_profile,
+        load_credentials_with, load_nms_session_with, load_session_with, save_login_with,
+        save_nms_session_with,
     };
     use anyhow::{Result, bail};
     use keyring::Entry;
@@ -728,6 +830,20 @@ mod tests {
         clear_secret_string(&mut store, SESSION_ACCOUNT).unwrap();
         assert!(load_session_with(&store).unwrap().is_none());
         assert_eq!(store.entries.len(), 1);
+    }
+
+    #[test]
+    fn stores_and_loads_nms_tokens_with_their_account_and_expiry() {
+        let mut store = MemoryStore::default();
+        save_nms_session_with(&mut store, "26520001", "nms-token", 1_900_000_000).unwrap();
+
+        let session = load_nms_session_with(&store).unwrap().unwrap();
+        assert_eq!(session.username, "26520001");
+        assert_eq!(session.token, "nms-token");
+        assert_eq!(session.expires_at, 1_900_000_000);
+
+        clear_secret_string(&mut store, NMS_SESSION_ACCOUNT).unwrap();
+        assert!(load_nms_session_with(&store).unwrap().is_none());
     }
 
     #[cfg(target_os = "windows")]

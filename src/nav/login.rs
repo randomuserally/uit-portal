@@ -343,10 +343,12 @@ impl LoginPage {
                 Err(error) => Err(error),
             };
 
+            let mut probe_drl = false;
             let _ = this.update(cx, |this, cx| {
                 this.is_logging_in = false;
                 match result {
                     Ok(profile) => {
+                        probe_drl = true;
                         this.authenticated = true;
                         this.expired_notice = false;
                         this.password.clear();
@@ -366,6 +368,27 @@ impl LoginPage {
                 }
                 cx.notify();
             });
+
+            if probe_drl {
+                let result =
+                    match auth::run_on_tokio(crate::api::conduct_score::verify_login_request()) {
+                        Ok(receiver) => match receiver.await {
+                            Ok(result) => result,
+                            Err(_) => Err(anyhow::anyhow!(
+                                "conduct-score network worker stopped unexpectedly"
+                            )),
+                        },
+                        Err(error) => Err(error),
+                    };
+                match result {
+                    Ok(status) => {
+                        println!("DRL login request completed successfully (HTTP {status}).");
+                    }
+                    Err(error) => {
+                        eprintln!("DRL login request failed: {error:#}");
+                    }
+                }
+            }
         })
         .detach();
     } // a

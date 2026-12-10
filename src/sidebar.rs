@@ -6,13 +6,16 @@ use std::time::{Duration, Instant};
 use chrono::{Local, Timelike};
 use gpui::{
     Animation, AnimationExt, Bounds, BoxShadow, Context, Entity, IntoElement, MouseButton,
-    MouseMoveEvent, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent, SharedString, Window,
-    WindowControlArea, div, ease_in_out, point, prelude::*, px, rgb, rgba, svg,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent,
+    SharedString, Window, WindowControlArea, div, ease_in_out, point, prelude::*, px, rgb, rgba,
+    svg,
 };
 
 use crate::components::error_dialog::ErrorDialog;
+use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
+use crate::nav::nms::NmsPage;
 use crate::nav::profile::{clear_photo_cache, profile};
 use crate::nav::timetable::TimetablePage;
 use crate::tabs::{SECTIONS, Tab};
@@ -22,6 +25,7 @@ const SIDEBAR_WIDTH: f32 = 240.0;
 const SIDEBAR_BREAKPOINT: f32 = 900.0;
 const SIDEBAR_ANIMATION_DURATION: Duration = Duration::from_millis(280);
 const SIDEBAR_CLOSE_DELAY: Duration = Duration::from_millis(320);
+const SIDEBAR_REACTION_NOTICE_DURATION: Duration = Duration::from_secs(2);
 const LOGIN_SUCCESS_NOTICE_DURATION: Duration = Duration::from_millis(100);
 const AUTH_TRANSITION_DURATION: Duration = Duration::from_millis(100);
 const PAGE_FADE_PHASE_DURATION: Duration = Duration::from_millis(100);
@@ -53,6 +57,7 @@ fn tab_icon(tab: Tab) -> Icon {
         Tab::DangKyGuiXe => Icon::CarFront,
         Tab::DangKyNgoaiTru => Icon::House,
         Tab::DangKyKhamSucKhoe => Icon::HeartPulse,
+        Tab::BangThong => Icon::Wifi,
     }
 }
 
@@ -178,9 +183,82 @@ enum AuthTransition {
     Dashboard,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+enum LoadingBarPhase {
+    #[default]
+    Idle,
+    Loading,
+    Finishing,
+    FadingOut,
+}
+
+#[derive(Default)]
+struct TopLoadingBar {
+    phase: LoadingBarPhase,
+    progress: f32,
+    opacity: f32,
+    last_frame: Option<Instant>,
+}
+
+impl TopLoadingBar {
+    fn step(&mut self, any_loading: bool, window: &mut Window) {
+        let now = Instant::now();
+        let dt = self
+            .last_frame
+            .map(|prev| now.duration_since(prev).as_secs_f32().clamp(0.001, 0.05))
+            .unwrap_or(1.0 / 60.0);
+
+        if any_loading {
+            if self.phase != LoadingBarPhase::Loading {
+                self.phase = LoadingBarPhase::Loading;
+                self.progress = 0.04;
+                self.opacity = 1.0;
+            }
+        } else if self.phase == LoadingBarPhase::Loading {
+            self.phase = LoadingBarPhase::Finishing;
+        }
+
+        match self.phase {
+            LoadingBarPhase::Idle => {
+                self.last_frame = None;
+            }
+            LoadingBarPhase::Loading => {
+                self.progress += (0.90 - self.progress) * (1.0 - (-2.4 * dt).exp());
+                self.opacity = 1.0;
+                self.last_frame = Some(now);
+                window.request_animation_frame();
+            }
+            LoadingBarPhase::Finishing => {
+                let speed = (1.0 - self.progress).max(0.15) / 0.14;
+                self.progress = (self.progress + speed * dt).min(1.0);
+                if self.progress >= 0.999 {
+                    self.progress = 1.0;
+                    self.phase = LoadingBarPhase::FadingOut;
+                }
+                self.last_frame = Some(now);
+                window.request_animation_frame();
+            }
+            LoadingBarPhase::FadingOut => {
+                self.opacity = (self.opacity - dt / 0.22).max(0.0);
+                if self.opacity <= 0.01 {
+                    self.opacity = 0.0;
+                    self.progress = 0.0;
+                    self.phase = LoadingBarPhase::Idle;
+                    self.last_frame = None;
+                } else {
+                    self.last_frame = Some(now);
+                    window.request_animation_frame();
+                }
+            }
+        }
+    }
+}
+
 pub struct SidebarApp {
     login_page: Entity<LoginPage>,
     timetable_page: Entity<TimetablePage>,
+    conduct_score_page: Entity<ConductScorePage>,
+    nms_page: Entity<NmsPage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
     auth_transition: AuthTransition,
@@ -193,6 +271,9 @@ pub struct SidebarApp {
     sidebar_open: bool,
     sidebar_visible: bool,
     sidebar_animation_id: u64,
+    sidebar_close_started_at: Option<Instant>,
+    sidebar_reaction_notice: Option<String>,
+    sidebar_reaction_notice_id: u64,
     sidebar_scroll: ScrollHandle,
     sidebar_scroll_target: Pixels,
     sidebar_scroll_animating: bool,
@@ -205,14 +286,21 @@ pub struct SidebarApp {
     active_indicator: SlidingIndicator,
     indicator_animating: bool,
     indicator_last_frame: Option<Instant>,
+    loading_bar: TopLoadingBar,
 }
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
         let login_page = cx.new(LoginPage::new);
         let timetable_page = cx.new(TimetablePage::new);
+        let conduct_score_page = cx.new(ConductScorePage::new);
+        let nms_page = cx.new(NmsPage::new);
         let error_dialog = cx.new(ErrorDialog::new);
         cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
+        cx.observe(&timetable_page, |_, _, cx| cx.notify()).detach();
+        cx.observe(&conduct_score_page, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe(&nms_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
             let (auth_ready, authenticated, reported_error) = {
                 let page = login_page.read(cx);
@@ -306,6 +394,8 @@ impl SidebarApp {
             current_time: Local::now().format("%H:%M").to_string(),
             login_page,
             timetable_page,
+            conduct_score_page,
+            nms_page,
             error_dialog,
             last_login_error_sequence: 0,
             auth_transition: AuthTransition::Login,
@@ -317,6 +407,9 @@ impl SidebarApp {
             sidebar_open: false,
             sidebar_visible: false,
             sidebar_animation_id: 0,
+            sidebar_close_started_at: None,
+            sidebar_reaction_notice: None,
+            sidebar_reaction_notice_id: 0,
             sidebar_scroll: ScrollHandle::new(),
             sidebar_scroll_target: px(0.0),
             sidebar_scroll_animating: false,
@@ -329,6 +422,7 @@ impl SidebarApp {
             active_indicator: SlidingIndicator::default(),
             indicator_animating: false,
             indicator_last_frame: None,
+            loading_bar: TopLoadingBar::default(),
         };
 
         cx.spawn(async move |this, cx| {
@@ -373,6 +467,68 @@ impl SidebarApp {
             .child(content)
     }
 
+    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+        if !self.sidebar_open {
+            return;
+        }
+
+        self.sidebar_open = false;
+        self.sidebar_animation_id = self.sidebar_animation_id.wrapping_add(1);
+        self.sidebar_close_started_at = Some(Instant::now());
+        self.clear_hovered_tab(cx);
+
+        let animation_id = self.sidebar_animation_id;
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(SIDEBAR_CLOSE_DELAY).await;
+
+            if this
+                .update(cx, |this, cx| {
+                    if !this.sidebar_open && this.sidebar_animation_id == animation_id {
+                        this.sidebar_visible = false;
+                        this.reset_tab_indicators();
+                        cx.notify();
+                    }
+                })
+                .is_err()
+            {
+                return;
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn notify_sidebar_reaction(&mut self, cx: &mut Context<Self>) {
+        if self.sidebar_open || !self.sidebar_visible {
+            return;
+        }
+
+        let Some(closed_at) = self.sidebar_close_started_at else {
+            return;
+        };
+
+        let reaction_time = closed_at.elapsed().as_millis();
+        self.sidebar_reaction_notice =
+            Some(format!("Thời gian phản ứng: {reaction_time} ms, được đấy!"));
+        self.sidebar_reaction_notice_id = self.sidebar_reaction_notice_id.wrapping_add(1);
+        let notice_id = self.sidebar_reaction_notice_id;
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SIDEBAR_REACTION_NOTICE_DURATION)
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.sidebar_reaction_notice_id == notice_id {
+                    this.sidebar_reaction_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
     fn titlebar(
         &self,
         maximized: bool,
@@ -385,6 +541,7 @@ impl SidebarApp {
         let icon_color = rgb(0xb7d4df);
 
         div()
+            .relative()
             .w_full()
             .min_w(px(0.0))
             .h(px(40.0))
@@ -409,36 +566,16 @@ impl SidebarApp {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, _, _, cx| {
-                                this.sidebar_open = !this.sidebar_open;
-                                this.sidebar_visible = true;
-                                this.sidebar_animation_id =
-                                    this.sidebar_animation_id.wrapping_add(1);
-
-                                if !this.sidebar_open {
-                                    this.clear_hovered_tab(cx);
-                                    let animation_id = this.sidebar_animation_id;
-                                    cx.spawn(async move |this, cx| {
-                                        cx.background_executor().timer(SIDEBAR_CLOSE_DELAY).await;
-
-                                        if this
-                                            .update(cx, |this, cx| {
-                                                if !this.sidebar_open
-                                                    && this.sidebar_animation_id == animation_id
-                                                {
-                                                    this.sidebar_visible = false;
-                                                    this.reset_tab_indicators();
-                                                    cx.notify();
-                                                }
-                                            })
-                                            .is_err()
-                                        {
-                                            return;
-                                        }
-                                    })
-                                    .detach();
+                                if this.sidebar_open {
+                                    this.close_sidebar(cx);
+                                } else {
+                                    this.sidebar_open = true;
+                                    this.sidebar_visible = true;
+                                    this.sidebar_close_started_at = None;
+                                    this.sidebar_animation_id =
+                                        this.sidebar_animation_id.wrapping_add(1);
+                                    cx.notify();
                                 }
-
-                                cx.notify();
                             }),
                         )
                         .child(
@@ -566,9 +703,24 @@ impl SidebarApp {
                 0xc42b3b,
                 compact,
             ))
+            .when(self.loading_bar.phase != LoadingBarPhase::Idle, |this| {
+                let progress = self.loading_bar.progress.clamp(0.0, 1.0);
+                let opacity = self.loading_bar.opacity.clamp(0.0, 1.0);
+                this.child(
+                    div()
+                        .absolute()
+                        .left(px(0.0))
+                        .right(px(0.0))
+                        .bottom(px(0.0))
+                        .h(px(2.5))
+                        .opacity(opacity)
+                        .child(div().h_full().w(gpui::relative(progress)).bg(rgb(0x38bdf8))),
+                )
+            })
     }
 
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let previous_tab = self.active_tab;
         let changed = self.active_tab != tab;
         self.active_tab = tab;
         if let Some((target_y, target_h)) = self.tab_layouts.borrow().relative_rect(tab) {
@@ -586,6 +738,15 @@ impl SidebarApp {
         }
         if tab == Tab::ThoiKhoaBieu {
             self.timetable_page.update(cx, |page, cx| page.load(cx));
+        } else if tab == Tab::DiemRenLuyen {
+            self.conduct_score_page.update(cx, |page, cx| page.load(cx));
+        }
+        if tab == Tab::BangThong {
+            self.nms_page
+                .update(cx, |page, cx| page.set_active(true, cx));
+        } else if previous_tab == Tab::BangThong {
+            self.nms_page
+                .update(cx, |page, cx| page.set_active(false, cx));
         }
         cx.notify();
     }
@@ -759,6 +920,10 @@ impl SidebarApp {
         self.sidebar_visible = false;
         self.reset_tab_indicators();
         self.login_image_cache_released = false;
+        self.conduct_score_page
+            .update(cx, |page, cx| page.clear(cx));
+        self.nms_page
+            .update(cx, |page, cx| page.set_active(false, cx));
         self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
         self.auth_transition = AuthTransition::Login;
         clear_photo_cache(window, cx);
@@ -804,6 +969,7 @@ impl SidebarApp {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, _, _, cx| {
+                    this.notify_sidebar_reaction(cx);
                     this.select_tab(tab, cx);
                 }),
             )
@@ -982,6 +1148,11 @@ impl SidebarApp {
 
 impl Render for SidebarApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let any_loading = self.timetable_page.read(cx).is_loading()
+            || self.conduct_score_page.read(cx).is_loading()
+            || self.nms_page.read(cx).is_loading();
+        self.loading_bar.step(any_loading, window);
+
         if self.auth_transition == AuthTransition::FadingInDashboard
             && !self.login_image_cache_released
         {
@@ -1091,6 +1262,8 @@ impl Render for SidebarApp {
                     .into_any_element(),
                     Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
                     Tab::ThoiKhoaBieu => self.timetable_page.clone().into_any_element(),
+                    Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
+                    Tab::BangThong => self.nms_page.clone().into_any_element(),
                     tab => div()
                         .w_full()
                         .flex()
@@ -1113,7 +1286,17 @@ impl Render for SidebarApp {
                 .py(px(24.0))
                 .text_size(px(22.0))
                 .text_color(rgb(0x123044))
-                .child(page);
+                .child(page)
+                .when(sidebar_detached, |this| {
+                    this.on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            if event.position.x >= px(SIDEBAR_WIDTH) {
+                                this.close_sidebar(cx);
+                            }
+                        }),
+                    )
+                });
 
             let content = if sidebar_detached {
                 div()
@@ -1237,6 +1420,33 @@ impl Render for SidebarApp {
                 .child(div().relative().flex_1().child(screen))
         } else {
             div().relative().size_full().child(screen)
+        };
+
+        let root = if let Some(message) = self.sidebar_reaction_notice.clone() {
+            root.child(
+                div()
+                    .absolute()
+                    .top(px(18.0))
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(
+                        div()
+                            .px(px(18.0))
+                            .py(px(11.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(0x123a2a))
+                            .border_1()
+                            .border_color(rgb(0x2d8a5e))
+                            .text_color(rgb(0xd8ffe9))
+                            .text_size(px(14.0))
+                            .font_family("Be Vietnam Pro")
+                            .child(message),
+                    ),
+            )
+        } else {
+            root
         };
 
         root.child(self.error_dialog.clone()).into_any_element()

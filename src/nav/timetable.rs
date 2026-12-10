@@ -74,6 +74,10 @@ impl TimetablePage {
         }
     }
 
+    pub fn is_loading(&self) -> bool {
+        self.loading
+    }
+
     pub fn load(&mut self, cx: &mut Context<Self>) {
         if self.loading {
             return;
@@ -648,6 +652,21 @@ impl Render for TimetablePage {
             View::Week => self.timetable.is_some(),
             View::Courses => !self.courses.is_empty(),
         };
+        let now = Local::now();
+        let today_summary = if self.view == View::Week {
+            self.timetable.as_ref().and_then(|timetable| {
+                timetable
+                    .week_dates()
+                    .iter()
+                    .position(|&date| date == now.date_naive())
+                    .map(|day| {
+                        today_lessons(day, &timetable.classes, &timetable.periods, now.time())
+                            .into_any_element()
+                    })
+            })
+        } else {
+            None
+        };
 
         let page = div()
             .id("timetable-page")
@@ -703,7 +722,8 @@ impl Render for TimetablePage {
                                 cx.listener(|this, _, _, cx| this.load(cx)),
                             )
                             .child("Áp dụng"),
-                    ),
+                    )
+                    .when_some(today_summary, |this, summary| this.child(summary)),
             )
             .child(
                 div()
@@ -802,6 +822,164 @@ fn current_time_offset_y(periods: &[timetable_api::Period], now: NaiveTime) -> O
     }
 
     None
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LessonStatus {
+    Completed,
+    InProgress,
+    Upcoming,
+}
+
+fn lesson_times(
+    class: &ClassMeeting,
+    periods: &[timetable_api::Period],
+) -> Option<(NaiveTime, NaiveTime)> {
+    const PERIOD_MINUTES: i64 = 45;
+    let start_period_index = class.start_period.checked_sub(1)?;
+    let last_period_index = start_period_index.checked_add(class.period_count.checked_sub(1)?)?;
+    let start = NaiveTime::parse_from_str(&periods.get(start_period_index)?.time, "%H:%M").ok()?;
+    let last_start =
+        NaiveTime::parse_from_str(&periods.get(last_period_index)?.time, "%H:%M").ok()?;
+    let (end, day_offset) = last_start.overflowing_add_signed(Duration::minutes(PERIOD_MINUTES));
+    if day_offset != 0 {
+        return None;
+    }
+    Some((start, end))
+}
+
+fn lesson_status(
+    class: &ClassMeeting,
+    periods: &[timetable_api::Period],
+    now: NaiveTime,
+) -> Option<LessonStatus> {
+    let (start, end) = lesson_times(class, periods)?;
+    Some(if now >= end {
+        LessonStatus::Completed
+    } else if now >= start {
+        LessonStatus::InProgress
+    } else {
+        LessonStatus::Upcoming
+    })
+}
+
+fn today_lessons(
+    day: usize,
+    classes: &[ClassMeeting],
+    periods: &[timetable_api::Period],
+    now: NaiveTime,
+) -> impl IntoElement {
+    let mut lessons: Vec<&ClassMeeting> = classes.iter().filter(|class| class.day == day).collect();
+    lessons.sort_by_key(|class| class.start_period);
+
+    div()
+        .id("today-lessons")
+        .flex_1()
+        .min_w(px(280.0))
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.0))
+        .border_l_1()
+        .border_color(rgb(BORDER))
+        .pl(px(12.0))
+        .child(
+            div()
+                .w(px(112.0))
+                .flex_shrink_0()
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::BOLD)
+                .child("Lịch học hôm nay"),
+        )
+        .when(lessons.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_size(px(11.0))
+                    .text_color(rgb(MUTED))
+                    .child("Hôm nay không có tiết học."),
+            )
+        })
+        .children(
+            lessons
+                .into_iter()
+                .filter_map(|class| today_lesson_card(class, periods, now)),
+        )
+}
+
+fn today_lesson_card(
+    class: &ClassMeeting,
+    periods: &[timetable_api::Period],
+    now: NaiveTime,
+) -> Option<gpui::AnyElement> {
+    let (start, end) = lesson_times(class, periods)?;
+    let status = lesson_status(class, periods, now)?;
+    let (background, accent, label) = match status {
+        LessonStatus::Completed => (0x1f2937, 0x9ca3af, "Đã kết thúc"),
+        LessonStatus::InProgress => (0x7c2d12, 0xfdba74, "Đang diễn ra"),
+        LessonStatus::Upcoming => (0x1e3a8a, 0xbfdbfe, "Sắp diễn ra"),
+    };
+
+    Some(
+        div()
+            .flex_1()
+            .min_w(px(280.0))
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(12.0))
+            .px(px(10.0))
+            .py(px(8.0))
+            .bg(rgb(background))
+            .rounded(px(6.0))
+            .child(
+                div()
+                    .w(px(100.0))
+                    .flex_shrink_0()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(accent))
+                            .child(format!(
+                                "{} – {}",
+                                start.format("%H:%M"),
+                                end.format("%H:%M")
+                            )),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(9.0))
+                            .text_color(rgb(accent))
+                            .child(label),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(140.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .child(
+                        div()
+                            .text_size(px(11.0))
+                            .font_weight(gpui::FontWeight::BOLD)
+                            .child(format!("{} · {}", class.code, class.name)),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(10.0))
+                            .text_color(rgb(accent))
+                            .child(format!(
+                                "{} · {} · {}",
+                                class.period_text, class.room, class.instructor
+                            )),
+                    ),
+            )
+            .into_any_element(),
+    )
 }
 
 fn day_column(
@@ -1012,4 +1190,53 @@ fn view_tab(
             cx.listener(move |this, _, _, cx| this.select_view(view, cx)),
         )
         .child(label)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn periods() -> Vec<timetable_api::Period> {
+        ["07:30", "08:15"]
+            .iter()
+            .enumerate()
+            .map(|(index, time)| timetable_api::Period {
+                number: index + 1,
+                time: (*time).to_owned(),
+            })
+            .collect()
+    }
+
+    fn class() -> ClassMeeting {
+        ClassMeeting {
+            code: "CS101".to_owned(),
+            name: "Programming".to_owned(),
+            day: 0,
+            start_period: 1,
+            period_count: 2,
+            period_text: "Tiết 1–2".to_owned(),
+            room: "B3.16".to_owned(),
+            instructor: "Instructor".to_owned(),
+            kind: ClassKind::Regular,
+        }
+    }
+
+    #[test]
+    fn lesson_status_changes_at_start_and_end_times() {
+        let periods = periods();
+        let class = class();
+
+        assert_eq!(
+            lesson_status(&class, &periods, NaiveTime::from_hms_opt(7, 29, 0).unwrap()),
+            Some(LessonStatus::Upcoming)
+        );
+        assert_eq!(
+            lesson_status(&class, &periods, NaiveTime::from_hms_opt(7, 30, 0).unwrap()),
+            Some(LessonStatus::InProgress)
+        );
+        assert_eq!(
+            lesson_status(&class, &periods, NaiveTime::from_hms_opt(9, 0, 0).unwrap()),
+            Some(LessonStatus::Completed)
+        );
+    }
 }
