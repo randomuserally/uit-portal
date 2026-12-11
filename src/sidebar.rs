@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use anyhow::anyhow;
 use chrono::{Local, Timelike};
 use gpui::{
     Animation, AnimationExt, Bounds, BoxShadow, Context, Entity, IntoElement, MouseButton,
@@ -11,12 +12,14 @@ use gpui::{
     svg,
 };
 
+use crate::api::{auth, maintenance};
 use crate::components::error_dialog::ErrorDialog;
 use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
 use crate::nav::nms::NmsPage;
 use crate::nav::profile::{clear_photo_cache, profile};
+use crate::nav::score_table::ScoreTablePage;
 use crate::nav::timetable::TimetablePage;
 use crate::tabs::{SECTIONS, Tab};
 use lucide_static_svg::Icon;
@@ -29,6 +32,8 @@ const SIDEBAR_REACTION_NOTICE_DURATION: Duration = Duration::from_secs(2);
 const LOGIN_SUCCESS_NOTICE_DURATION: Duration = Duration::from_millis(100);
 const AUTH_TRANSITION_DURATION: Duration = Duration::from_millis(100);
 const PAGE_FADE_PHASE_DURATION: Duration = Duration::from_millis(100);
+const MAINTENANCE_POLL_INTERVAL: Duration = Duration::from_secs(30);
+const MAINTENANCE_ICON_TRANSITION_DURATION: Duration = Duration::from_millis(450);
 const TAB_INDICATOR_SPRING_OMEGA: f32 = 22.0;
 const TAB_HOVER_OPACITY_OMEGA: f32 = 24.0;
 const TAB_HOVER_GAP_GRACE: Duration = Duration::from_millis(60);
@@ -183,6 +188,27 @@ enum AuthTransition {
     Dashboard,
 }
 
+struct MaintenanceTooltip {
+    message: String,
+}
+
+impl Render for MaintenanceTooltip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .max_w(px(320.0))
+            .px(px(12.0))
+            .py(px(9.0))
+            .rounded(px(7.0))
+            .bg(rgb(0x1b2535))
+            .border_1()
+            .border_color(rgb(0x334155))
+            .text_size(px(12.0))
+            .text_color(rgb(0xf1f5f9))
+            .font_family("Be Vietnam Pro")
+            .child(self.message.clone())
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 enum LoadingBarPhase {
     #[default]
@@ -258,6 +284,7 @@ pub struct SidebarApp {
     login_page: Entity<LoginPage>,
     timetable_page: Entity<TimetablePage>,
     conduct_score_page: Entity<ConductScorePage>,
+    score_table_page: Entity<ScoreTablePage>,
     nms_page: Entity<NmsPage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
@@ -287,6 +314,12 @@ pub struct SidebarApp {
     indicator_animating: bool,
     indicator_last_frame: Option<Instant>,
     loading_bar: TopLoadingBar,
+    maintenance_polling: bool,
+    maintenance_active: bool,
+    maintenance_generation: u64,
+    maintenance_notification: Option<String>,
+    maintenance_transition_id: u64,
+    maintenance_transition_from: bool,
 }
 
 impl SidebarApp {
@@ -294,11 +327,14 @@ impl SidebarApp {
         let login_page = cx.new(LoginPage::new);
         let timetable_page = cx.new(TimetablePage::new);
         let conduct_score_page = cx.new(ConductScorePage::new);
+        let score_table_page = cx.new(ScoreTablePage::new);
         let nms_page = cx.new(NmsPage::new);
         let error_dialog = cx.new(ErrorDialog::new);
         cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
         cx.observe(&timetable_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&conduct_score_page, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe(&score_table_page, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&nms_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
@@ -311,6 +347,7 @@ impl SidebarApp {
                         .map(|(sequence, error, notify)| (sequence, error.to_owned(), notify)),
                 )
             };
+            this.set_maintenance_active(auth_ready && authenticated, cx);
             if let Some((sequence, error, notify)) = reported_error
                 && this.last_login_error_sequence != sequence
             {
@@ -324,6 +361,8 @@ impl SidebarApp {
                 });
             }
             if auth_ready && authenticated && this.auth_transition == AuthTransition::Login {
+                this.timetable_page
+                    .update(cx, |page, cx| page.load_if_empty(cx));
                 this.auth_transition = AuthTransition::LoginSuccessNotice;
                 this.auth_transition_id = this.auth_transition_id.wrapping_add(1);
                 let transition_id = this.auth_transition_id;
@@ -395,6 +434,7 @@ impl SidebarApp {
             login_page,
             timetable_page,
             conduct_score_page,
+            score_table_page,
             nms_page,
             error_dialog,
             last_login_error_sequence: 0,
@@ -423,6 +463,12 @@ impl SidebarApp {
             indicator_animating: false,
             indicator_last_frame: None,
             loading_bar: TopLoadingBar::default(),
+            maintenance_polling: false,
+            maintenance_active: false,
+            maintenance_generation: 0,
+            maintenance_notification: None,
+            maintenance_transition_id: 0,
+            maintenance_transition_from: false,
         };
 
         cx.spawn(async move |this, cx| {
@@ -539,6 +585,14 @@ impl SidebarApp {
     ) -> impl IntoElement {
         let title_color = rgb(0xe4f0f4);
         let icon_color = rgb(0xb7d4df);
+        let maintenance_message = self.maintenance_notification.clone();
+        let transition_id = self.maintenance_transition_id;
+        let icon_opacity_from = if self.maintenance_transition_from {
+            1.0
+        } else {
+            0.0
+        };
+        let icon_opacity_to = if self.maintenance_active { 1.0 } else { 0.0 };
 
         div()
             .relative()
@@ -611,6 +665,45 @@ impl SidebarApp {
                             }),
                     ),
             )
+            .when_some(maintenance_message, |this, message| {
+                this.child(
+                    div()
+                        .id("titlebar-maintenance-warning")
+                        .w(px(20.0))
+                        .h(px(20.0))
+                        .mr(px(8.0))
+                        .flex_shrink_0()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(10.0))
+                        .bg(rgb(0x7c2d12))
+                        .border_1()
+                        .border_color(rgb(0xffedd5))
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .text_color(rgb(0xffedd5))
+                        .cursor_pointer()
+                        .tooltip(move |_, cx| {
+                            cx.new(|_| MaintenanceTooltip {
+                                message: message.clone(),
+                            })
+                            .into()
+                        })
+                        .child("!")
+                        .with_animation(
+                            SharedString::from(format!("maintenance-icon-{transition_id}")),
+                            Animation::new(MAINTENANCE_ICON_TRANSITION_DURATION)
+                                .with_easing(ease_in_out),
+                            move |icon, progress| {
+                                icon.opacity(
+                                    icon_opacity_from
+                                        + (icon_opacity_to - icon_opacity_from) * progress,
+                                )
+                            },
+                        ),
+                )
+            })
             .when(!login, |this| {
                 this.child(
                     div()
@@ -719,6 +812,118 @@ impl SidebarApp {
             })
     }
 
+    fn set_maintenance_active(&mut self, active: bool, cx: &mut Context<Self>) {
+        if self.maintenance_polling == active {
+            return;
+        }
+
+        self.maintenance_polling = active;
+        self.maintenance_generation = self.maintenance_generation.wrapping_add(1);
+        let generation = self.maintenance_generation;
+
+        if !active {
+            self.set_maintenance_status(None, cx);
+            return;
+        }
+
+        cx.spawn(async move |this, cx| {
+            loop {
+                let should_fetch = this
+                    .update(cx, |this, _| {
+                        this.maintenance_polling && this.maintenance_generation == generation
+                    })
+                    .unwrap_or(false);
+                if !should_fetch {
+                    break;
+                }
+
+                let result = match auth::run_on_tokio(maintenance::fetch_status()) {
+                    Ok(receiver) => match receiver.await {
+                        Ok(result) => result,
+                        Err(_) => Err(anyhow!(
+                            "maintenance-status network worker stopped unexpectedly"
+                        )),
+                    },
+                    Err(error) => Err(error),
+                };
+
+                let should_continue = this
+                    .update(cx, |this, cx| {
+                        if !this.maintenance_polling || this.maintenance_generation != generation {
+                            return false;
+                        }
+                        match result {
+                            Ok(status) => {
+                                let notification = if status.dang_nang_cap {
+                                    Some(
+                                        status
+                                            .thong_bao
+                                            .filter(|message| !message.is_empty())
+                                            .unwrap_or_else(|| {
+                                                "Hệ thống đang nâng cấp.".to_owned()
+                                            }),
+                                    )
+                                } else {
+                                    None
+                                };
+                                this.set_maintenance_status(notification, cx);
+                            }
+                            Err(error) => {
+                                eprintln!("Could not fetch portal maintenance status: {error:#}");
+                            }
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !should_continue {
+                    break;
+                }
+
+                cx.background_executor()
+                    .timer(MAINTENANCE_POLL_INTERVAL)
+                    .await;
+            }
+        })
+        .detach();
+    }
+
+    fn set_maintenance_status(&mut self, notification: Option<String>, cx: &mut Context<Self>) {
+        let was_active = self.maintenance_active;
+        let is_active = notification.is_some();
+        if was_active == is_active {
+            if is_active {
+                self.maintenance_notification = notification;
+                cx.notify();
+            }
+            return;
+        }
+
+        self.maintenance_transition_from = was_active;
+        self.maintenance_transition_id = self.maintenance_transition_id.wrapping_add(1);
+        let transition_id = self.maintenance_transition_id;
+        self.maintenance_active = is_active;
+        if is_active {
+            self.maintenance_notification = notification;
+        }
+        cx.notify();
+
+        if !is_active {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor()
+                    .timer(MAINTENANCE_ICON_TRANSITION_DURATION)
+                    .await;
+
+                let _ = this.update(cx, |this, cx| {
+                    if !this.maintenance_active && this.maintenance_transition_id == transition_id {
+                        this.maintenance_notification = None;
+                        cx.notify();
+                    }
+                });
+            })
+            .detach();
+        }
+    }
+
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
         let previous_tab = self.active_tab;
         let changed = self.active_tab != tab;
@@ -738,6 +943,8 @@ impl SidebarApp {
         }
         if tab == Tab::ThoiKhoaBieu {
             self.timetable_page.update(cx, |page, cx| page.load(cx));
+        } else if tab == Tab::BangDiem {
+            self.score_table_page.update(cx, |page, cx| page.load(cx));
         } else if tab == Tab::DiemRenLuyen {
             self.conduct_score_page.update(cx, |page, cx| page.load(cx));
         }
@@ -922,8 +1129,10 @@ impl SidebarApp {
         self.login_image_cache_released = false;
         self.conduct_score_page
             .update(cx, |page, cx| page.clear(cx));
+        self.score_table_page.update(cx, |page, cx| page.clear(cx));
         self.nms_page
             .update(cx, |page, cx| page.set_active(false, cx));
+        self.set_maintenance_active(false, cx);
         self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
         self.auth_transition = AuthTransition::Login;
         clear_photo_cache(window, cx);
@@ -1150,6 +1359,7 @@ impl Render for SidebarApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let any_loading = self.timetable_page.read(cx).is_loading()
             || self.conduct_score_page.read(cx).is_loading()
+            || self.score_table_page.read(cx).is_loading()
             || self.nms_page.read(cx).is_loading();
         self.loading_bar.step(any_loading, window);
 
@@ -1245,6 +1455,7 @@ impl Render for SidebarApp {
             let compact_titlebar = viewport_width < px(520.0);
             let dashboard_narrow = viewport_width < px(1150.0);
 
+            let today_timetable = self.timetable_page.read(cx).today_summary();
             let page = div()
                 .id("page-transition-content")
                 .w_full()
@@ -1258,10 +1469,12 @@ impl Render for SidebarApp {
                         &student_class,
                         student_photo,
                         &dashboard_stats,
+                        &today_timetable,
                     )
                     .into_any_element(),
                     Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
                     Tab::ThoiKhoaBieu => self.timetable_page.clone().into_any_element(),
+                    Tab::BangDiem => self.score_table_page.clone().into_any_element(),
                     Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
                     tab => div()

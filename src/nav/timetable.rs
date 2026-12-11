@@ -28,6 +28,7 @@ enum Filter {
 
 pub struct TimetablePage {
     timetable: Option<Timetable>,
+    current_week_timetable: Option<Timetable>,
     courses: Vec<RegisteredCourse>,
     loading: bool,
     error: Option<String>,
@@ -36,6 +37,28 @@ pub struct TimetablePage {
     academic_year_start: i32,
     week_start: chrono::NaiveDate,
     scroll: ScrollHandle,
+}
+
+#[derive(Clone, Debug)]
+pub struct TodayLesson {
+    pub start_time: String,
+    pub end_time: String,
+    pub period_range: String,
+    pub class_type: Option<String>,
+    pub subject_name: String,
+    pub class_code: String,
+    pub room: String,
+    pub instructor: String,
+    pub status: LessonStatus,
+}
+
+#[derive(Clone, Debug)]
+pub struct TodayTimetableSummary {
+    pub date_label: String,
+    pub loaded: bool,
+    pub loading: bool,
+    pub error: Option<String>,
+    pub lessons: Vec<TodayLesson>,
 }
 
 impl TimetablePage {
@@ -59,6 +82,7 @@ impl TimetablePage {
 
         Self {
             timetable: None,
+            current_week_timetable: None,
             courses: Vec::new(),
             loading: false,
             error: None,
@@ -76,6 +100,83 @@ impl TimetablePage {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub fn load_if_empty(&mut self, cx: &mut Context<Self>) {
+        if self.current_week_timetable.is_none() && !self.loading {
+            self.load(cx);
+        }
+    }
+
+    pub fn today_summary(&self) -> TodayTimetableSummary {
+        let now = Local::now();
+        let today = now.date_naive();
+        let day_index = today.weekday().num_days_from_monday() as usize;
+        let date_label = format!(
+            "{} · {}",
+            weekday_label(day_index),
+            today.format("%d/%m/%Y")
+        );
+        let current_week = timetable_api::current_week_start();
+
+        let source_timetable = self
+            .current_week_timetable
+            .as_ref()
+            .filter(|tt| tt.week_start == current_week)
+            .or_else(|| {
+                self.timetable
+                    .as_ref()
+                    .filter(|tt| tt.week_start == current_week)
+            });
+
+        let Some(timetable) = source_timetable else {
+            return TodayTimetableSummary {
+                date_label,
+                loaded: false,
+                loading: self.loading,
+                error: self.error.clone(),
+                lessons: Vec::new(),
+            };
+        };
+
+        let now_time = now.time();
+        let mut day_classes: Vec<&ClassMeeting> = timetable
+            .classes
+            .iter()
+            .filter(|class| class.day == day_index)
+            .collect();
+        day_classes.sort_by_key(|class| class.start_period);
+
+        let lessons = day_classes
+            .into_iter()
+            .filter_map(|class| {
+                let (start, end) = lesson_times(class, &timetable.periods)?;
+                let status = lesson_status(class, &timetable.periods, now_time)?;
+                let (period_range, class_type) = match class.period_text.split_once(" · ") {
+                    Some((period, kind)) => (period.to_owned(), Some(kind.to_owned())),
+                    None => (class.period_text.clone(), None),
+                };
+                Some(TodayLesson {
+                    start_time: start.format("%H:%M").to_string(),
+                    end_time: end.format("%H:%M").to_string(),
+                    period_range,
+                    class_type,
+                    subject_name: class.name.clone(),
+                    class_code: class.code.clone(),
+                    room: class.room.clone(),
+                    instructor: class.instructor.clone(),
+                    status,
+                })
+            })
+            .collect();
+
+        TodayTimetableSummary {
+            date_label,
+            loaded: true,
+            loading: self.loading,
+            error: self.error.clone(),
+            lessons,
+        }
     }
 
     pub fn load(&mut self, cx: &mut Context<Self>) {
@@ -120,6 +221,9 @@ impl TimetablePage {
                 match result {
                     Ok((timetable, courses)) => {
                         this.week_start = timetable.week_start;
+                        if timetable.week_start == timetable_api::current_week_start() {
+                            this.current_week_timetable = Some(timetable.clone());
+                        }
                         this.timetable = Some(timetable);
                         this.courses = courses;
                     }
@@ -168,6 +272,9 @@ impl TimetablePage {
                 match result {
                     Ok(timetable) => {
                         this.week_start = timetable.week_start;
+                        if timetable.week_start == timetable_api::current_week_start() {
+                            this.current_week_timetable = Some(timetable.clone());
+                        }
                         this.timetable = Some(timetable);
                     }
                     Err(error) => this.error = Some(format!("{error:#}")),
@@ -825,7 +932,7 @@ fn current_time_offset_y(periods: &[timetable_api::Period], now: NaiveTime) -> O
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum LessonStatus {
+pub enum LessonStatus {
     Completed,
     InProgress,
     Upcoming,

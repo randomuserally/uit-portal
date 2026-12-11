@@ -1,12 +1,23 @@
-use gpui::{Image, IntoElement, ObjectFit, div, img, prelude::*, px, relative, rgb, rgba};
+use gpui::{
+    AnyElement, Image, IntoElement, ObjectFit, Svg, div, img, prelude::*, px, relative, rgb, rgba,
+    svg,
+};
+use lucide_static_svg::Icon;
 use std::sync::Arc;
 
-use crate::api::auth::DashboardStats;
+use crate::api::auth::{
+    AcademicAdvisor, DashboardStats, GpaTrendPoint, PendingService, SchoolAnnouncement,
+};
+use crate::nav::timetable::{LessonStatus, TodayLesson, TodayTimetableSummary};
 
 const PANEL_COLOR: u32 = 0x0f1420;
-const PANEL_BORDER: u32 = 0x0d3d52;
-
-// scrollable dashboard page
+const PANEL_BORDER: u32 = 0x1e293b;
+const MUTED_TEXT: u32 = 0x94a3b8;
+const SUBTLE_BG: u32 = 0x162033;
+const PRIMARY_COLOR: u32 = 0x3b82f6;
+const ACCENT_COLOR: u32 = 0x38bdf8;
+const SUCCESS_COLOR: u32 = 0x22c55e;
+const WARNING_COLOR: u32 = 0xf59e0b;
 
 pub fn dashboard(
     narrow: bool,
@@ -16,297 +27,887 @@ pub fn dashboard(
     student_class: &str,
     student_photo: Option<Arc<Image>>,
     stats: &DashboardStats,
+    today_timetable: &TodayTimetableSummary,
 ) -> impl IntoElement {
+    div()
+        .id("dashboard-scroll")
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(16.0))
+        .font_family("Be Vietnam Pro")
+        .text_color(rgb(0xffffff))
+        .child(header_card(
+            narrow,
+            student_name,
+            student_id,
+            major,
+            student_class,
+            student_photo,
+        ))
+        .child(stats_grid(narrow, stats))
+        .when(!stats.announcements.is_empty(), |this| {
+            this.child(announcements_card(
+                stats.announcements_subtitle.as_deref(),
+                &stats.announcements,
+            ))
+        })
+        .child(
+            div()
+                .grid()
+                .grid_cols(if narrow { 1 } else { 3 })
+                .gap(px(16.0))
+                .child(
+                    div()
+                        .when(!narrow, |this| this.col_span(2))
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.0))
+                        .child(today_timetable_card(narrow, today_timetable))
+                        .child(pending_services_card(&stats.pending_services)),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .gap(px(16.0))
+                        .child(advisor_card(stats.advisor.as_ref()))
+                        .child(gpa_trend_card(&stats.gpa_trend)),
+                ),
+        )
+}
+
+fn lucide_icon(icon: Icon, size: f32, color: u32) -> Svg {
+    svg()
+        .path(format!("lucide-icons/{}-active.svg", icon.name()))
+        .w(px(size))
+        .h(px(size))
+        .text_color(rgb(color))
+        .flex_shrink_0()
+}
+
+fn card_shell() -> gpui::Div {
+    div()
+        .w_full()
+        .min_w(px(0.0))
+        .bg(rgb(PANEL_COLOR))
+        .border_1()
+        .border_color(rgb(PANEL_BORDER))
+        .rounded(px(12.0))
+}
+
+fn card_header(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(4.0))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.0))
+                .child(lucide_icon(icon, 16.0, PRIMARY_COLOR))
+                .child(
+                    div()
+                        .text_size(px(16.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xffffff))
+                        .child(title.to_owned()),
+                ),
+        )
+        .child(
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(MUTED_TEXT))
+                .child(subtitle.to_owned()),
+        )
+}
+
+fn header_card(
+    narrow: bool,
+    student_name: &str,
+    student_id: &str,
+    major: &str,
+    student_class: &str,
+    student_photo: Option<Arc<Image>>,
+) -> AnyElement {
+    let initials = initials_from_name(student_name);
     let profile_photo = student_photo.map_or_else(
         || {
             div()
                 .size_full()
-                .rounded(px(50.0))
-                .bg(rgb(PANEL_COLOR))
+                .flex()
+                .items_center()
+                .justify_center()
+                .bg(rgba(0x3b82f626))
+                .text_size(px(18.0))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(0x93c5fd))
+                .child(initials)
                 .into_any_element()
         },
         |photo| {
             img(photo)
                 .size_full()
                 .object_fit(ObjectFit::Cover)
-                .rounded(px(50.0))
+                .rounded(px(999.0))
                 .into_any_element()
         },
     );
 
-    div()
-        .id("dashboard-scroll")
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(18.0))
-        .font_family("Be Vietnam Pro")
-        .text_color(rgb(0xffffff))
+    let details_parts: Vec<&str> = [student_id, student_class, major]
+        .into_iter()
+        .filter(|part| !part.trim().is_empty())
+        .collect();
+
+    card_shell()
+        .p(px(if narrow { 20.0 } else { 24.0 }))
         .child(
             div()
                 .flex()
-                .when(narrow, |this| this.flex_col().items_start().gap(px(18.0)))
-                .when(!narrow, |this| this.items_center().justify_between())
-                .p(px(if narrow { 18.0 } else { 26.0 }))
-                .bg(rgb(PANEL_COLOR))
-                .border_1()
-                .border_color(rgb(PANEL_BORDER))
-                .rounded(px(8.0))
+                .items_start()
+                .gap(px(16.0))
                 .child(
                     div()
+                        .w(px(56.0))
+                        .h(px(56.0))
+                        .flex_shrink_0()
+                        .rounded(px(999.0))
+                        .overflow_hidden()
+                        .border_1()
+                        .border_color(rgb(PANEL_BORDER))
+                        .child(profile_photo),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .items_center()
-                        .gap(px(if narrow { 18.0 } else { 28.0 }))
-                        .when(narrow, |this| this.w_full())
+                        .flex_col()
+                        .gap(px(4.0))
                         .child(
                             div()
-                                .w(px(100.0))
-                                .h(px(100.0))
-                                .flex_shrink_0()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .rounded(px(50.0))
-                                .overflow_hidden()
-                                .border_1()
-                                .border_color(rgb(PANEL_BORDER))
-                                .text_size(px(20.0))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(profile_photo),
+                                .text_size(px(12.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(MUTED_TEXT))
+                                .child("XIN CHÀO,"),
                         )
                         .child(
-                            div().flex_1().flex().flex_col().child(
+                            div()
+                                .text_size(px(if narrow { 24.0 } else { 28.0 }))
+                                .font_weight(gpui::FontWeight::SEMIBOLD)
+                                .text_color(rgb(0xffffff))
+                                .child(student_name.to_owned()),
+                        )
+                        .when(!details_parts.is_empty(), |this| {
+                            this.child(
                                 div()
-                                    .child(
-                                        div()
-                                            .text_size(px(16.0))
-                                            .font_weight(gpui::FontWeight::NORMAL)
-                                            .text_color(rgba(0xffffffa3))
-                                            .child("XIN CHÀO,"),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_size(px(25.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child(student_name.to_owned()),
-                                    )
-                                    .child(
-                                        div().text_size(px(15.0)).child(format!(
-                                            "{} - {} - {}",
-                                            student_id, major, student_class
-                                        )),
-                                    ),
-                            ),
+                                    .flex()
+                                    .flex_wrap()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(14.0))
+                                    .text_color(rgb(MUTED_TEXT))
+                                    .children(details_parts.into_iter().enumerate().map(
+                                        |(index, part)| {
+                                            let text = if index == 0 {
+                                                part.to_owned()
+                                            } else {
+                                                format!("· {part}")
+                                            };
+                                            div()
+                                                .when(index == 0, |el| el.text_color(rgb(0xffffff)))
+                                                .child(text)
+                                        },
+                                    )),
+                            )
+                        }),
+                ),
+        )
+        .into_any_element()
+}
+
+fn stats_grid(narrow: bool, stats: &DashboardStats) -> AnyElement {
+    div()
+        .grid()
+        .grid_cols(if narrow { 2 } else { 4 })
+        .gap(px(16.0))
+        .child(stat_card(
+            "GPA TÍCH LŨY",
+            stats.cumulative_gpa.as_deref(),
+            Icon::TrendingUp,
+            PRIMARY_COLOR,
+            None,
+            None,
+            None,
+        ))
+        .child(stat_card(
+            "SỐ TC TÍCH LŨY",
+            stats.accumulated_credits.as_deref(),
+            Icon::BookOpen,
+            ACCENT_COLOR,
+            stats.credits_progress.as_deref(),
+            stats.credits_details.as_deref(),
+            stats.credits_completion_percent,
+        ))
+        .child(stat_card(
+            "ĐIỂM RÈN LUYỆN",
+            stats.conduct_score.as_deref(),
+            Icon::Award,
+            SUCCESS_COLOR,
+            None,
+            None,
+            None,
+        ))
+        .child(stat_card(
+            "GPA HỌC KỲ TRƯỚC",
+            stats.previous_semester_gpa.as_deref(),
+            Icon::TrendingUp,
+            WARNING_COLOR,
+            None,
+            None,
+            None,
+        ))
+        .into_any_element()
+}
+
+fn stat_card(
+    label: &str,
+    value: Option<&str>,
+    icon: Icon,
+    icon_tint: u32,
+    subtitle: Option<&str>,
+    details: Option<&str>,
+    progress_percent: Option<f32>,
+) -> AnyElement {
+    let display_value = value.unwrap_or("Chưa có dữ liệu");
+    let is_placeholder = display_value.eq_ignore_ascii_case("Chưa có dữ liệu");
+
+    card_shell()
+        .p(px(20.0))
+        .flex()
+        .flex_col()
+        .justify_between()
+        .gap(px(14.0))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(4.0))
+                        .child(
+                            div()
+                                .text_size(px(11.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(MUTED_TEXT))
+                                .child(label.to_owned()),
+                        )
+                        .child(
+                            div()
+                                .text_size(px(if is_placeholder { 17.0 } else { 24.0 }))
+                                .font_weight(if is_placeholder {
+                                    gpui::FontWeight::MEDIUM
+                                } else {
+                                    gpui::FontWeight::SEMIBOLD
+                                })
+                                .text_color(rgb(if is_placeholder { MUTED_TEXT } else { 0xffffff }))
+                                .child(display_value.to_owned()),
                         ),
                 )
                 .child(
                     div()
-                        .text_size(px(16.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .when(narrow, |this| this.w_full().h(px(90.0)))
-                        .when(!narrow, |this| this.w(px(265.0)).h(px(115.0)))
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .flex_shrink_0()
+                        .rounded(px(8.0))
+                        .bg(rgba((icon_tint << 8) | 0x1a))
                         .flex()
-                        .flex_col()
+                        .items_center()
                         .justify_center()
-                        .text_right(),
+                        .child(lucide_icon(icon, 20.0, icon_tint)),
+                ),
+        )
+        .when(subtitle.is_some() || details.is_some(), |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .when_some(subtitle, |el, text| {
+                        el.child(
+                            div()
+                                .text_size(px(12.0))
+                                .text_color(rgb(MUTED_TEXT))
+                                .child(text.to_owned()),
+                        )
+                    })
+                    .when_some(details, |el, text| {
+                        el.child(
+                            div()
+                                .text_size(px(11.0))
+                                .text_color(rgba(0x94a3b8cc))
+                                .child(text.to_owned()),
+                        )
+                    }),
+            )
+        })
+        .when_some(progress_percent, |this, percent| {
+            this.child(
+                div()
+                    .w_full()
+                    .h(px(6.0))
+                    .rounded(px(999.0))
+                    .bg(rgb(0x253041))
+                    .overflow_hidden()
+                    .child(
+                        div()
+                            .w(relative((percent / 100.0).clamp(0.0, 1.0)))
+                            .h_full()
+                            .rounded(px(999.0))
+                            .bg(rgb(PRIMARY_COLOR)),
+                    ),
+            )
+        })
+        .into_any_element()
+}
+
+fn announcements_card(subtitle: Option<&str>, announcements: &[SchoolAnnouncement]) -> AnyElement {
+    let subtitle_text = subtitle
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{} thông báo đang hiệu lực.", announcements.len()));
+
+    card_shell()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(12.0))
+        .child(card_header(
+            Icon::Megaphone,
+            "Thông báo từ nhà trường",
+            &subtitle_text,
+        ))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.0))
+                .children(announcements.iter().map(announcement_article)),
+        )
+        .into_any_element()
+}
+
+fn announcement_article(item: &SchoolAnnouncement) -> AnyElement {
+    let (border_col, bg_col) = if item.is_warning {
+        (rgba(0xf59e0b66), rgba(0xf59e0b1a))
+    } else {
+        (rgba(0x1e293bff), rgba(0x162033ff))
+    };
+
+    div()
+        .rounded(px(8.0))
+        .border_1()
+        .border_color(border_col)
+        .bg(bg_col)
+        .p(px(12.0))
+        .flex()
+        .flex_col()
+        .gap(px(6.0))
+        .child(
+            div()
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(14.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(0xffffff))
+                        .child(lucide_icon(
+                            Icon::Pin,
+                            13.0,
+                            if item.is_warning {
+                                WARNING_COLOR
+                            } else {
+                                MUTED_TEXT
+                            },
+                        ))
+                        .child(item.title.clone()),
+                )
+                .when_some(item.deadline.as_ref(), |this, deadline| {
+                    this.child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child(deadline.to_uppercase()),
+                    )
+                }),
+        )
+        .when(!item.body.is_empty(), |this| {
+            this.child(
+                div()
+                    .text_size(px(12.0))
+                    .text_color(rgb(MUTED_TEXT))
+                    .child(item.body.clone()),
+            )
+        })
+        .into_any_element()
+}
+
+fn today_timetable_card(narrow: bool, summary: &TodayTimetableSummary) -> AnyElement {
+    let badge_text = if summary.loading && !summary.loaded {
+        "Đang tải...".to_owned()
+    } else {
+        format!("{} buổi", summary.lessons.len())
+    };
+
+    card_shell()
+        .flex()
+        .flex_col()
+        .child(
+            div()
+                .p(px(16.0))
+                .flex()
+                .items_start()
+                .justify_between()
+                .gap(px(12.0))
+                .child(card_header(
+                    Icon::CalendarDays,
+                    "Thời khóa biểu hôm nay",
+                    &summary.date_label,
+                ))
+                .child(
+                    div()
+                        .px(px(8.0))
+                        .py(px(4.0))
+                        .rounded(px(6.0))
+                        .border_1()
+                        .border_color(rgb(PANEL_BORDER))
+                        .bg(rgb(SUBTLE_BG))
+                        .text_size(px(12.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(0xffffff))
+                        .child(badge_text),
                 ),
         )
         .child(
             div()
-                .grid()
-                .grid_cols(if narrow { 2 } else { 4 })
-                .gap(px(12.0))
-                .text_color(rgba(0xffffffa3))
-                .text_size(px(12.0))
+                .px(px(20.0))
+                .pb(px(20.0))
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .when(summary.loading && !summary.loaded, |this| {
+                    this.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child("Đang tải thời khóa biểu hôm nay..."),
+                    )
+                })
+                .when(
+                    !summary.loading && !summary.loaded && summary.error.is_some(),
+                    |this| {
+                        this.child(
+                            div().text_size(px(13.0)).text_color(rgb(0xfca5a5)).child(
+                                summary
+                                    .error
+                                    .clone()
+                                    .unwrap_or_else(|| "Không thể tải thời khóa biểu.".to_owned()),
+                            ),
+                        )
+                    },
+                )
+                .when(summary.loaded && summary.lessons.is_empty(), |this| {
+                    this.child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child("Không có lịch học ngày hôm nay, chúc bạn nghỉ ngơi thật tốt!"),
+                    )
+                })
+                .children(
+                    summary
+                        .lessons
+                        .iter()
+                        .map(|lesson| today_lesson_row(narrow, lesson)),
+                ),
+        )
+        .into_any_element()
+}
+
+fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
+    let (accent_color, row_bg, status_label, status_text_color) = match lesson.status {
+        LessonStatus::InProgress => (WARNING_COLOR, rgba(0xf59e0b14), "Đang diễn ra", 0xfdba74),
+        LessonStatus::Upcoming => (PRIMARY_COLOR, rgba(0x3b82f614), "Sắp diễn ra", 0x93c5fd),
+        LessonStatus::Completed => (0x475569, rgba(0x1e293b44), "Đã kết thúc", MUTED_TEXT),
+    };
+
+    div()
+        .rounded(px(8.0))
+        .border_l_4()
+        .border_color(rgb(accent_color))
+        .bg(row_bg)
+        .px(px(16.0))
+        .py(px(12.0))
+        .flex()
+        .when(narrow, |this| this.flex_col().gap(px(8.0)))
+        .when(!narrow, |this| this.items_center().gap(px(16.0)))
+        .child(
+            div()
+                .w(px(132.0))
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .gap(px(2.0))
                 .child(
                     div()
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
+                        .flex_1()
+                        .min_w(px(0.0))
                         .flex()
-                        .flex_col()
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .child("GPA TÍCH LŨY")
-                        .child(
-                            div()
-                                .text_size(px(30.0))
-                                .text_color(rgb(0xffffff))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(
-                                    stats
-                                        .cumulative_gpa
-                                        .clone()
-                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
-                                ),
-                        ),
+                        .items_center()
+                        .gap(px(6.0))
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::MEDIUM)
+                        .text_color(rgb(0xffffff))
+                        .child(lucide_icon(Icon::Clock, 13.0, MUTED_TEXT))
+                        .child(format!("{} – {}", lesson.start_time, lesson.end_time)),
                 )
                 .child(
                     div()
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .child("SỐ TÍN CHỈ TÍCH LŨY")
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED_TEXT))
+                        .child(lesson.period_range.clone()),
+                ),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w(px(0.0))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(6.0))
                         .child(
                             div()
-                                .text_size(px(30.0))
+                                .text_size(px(14.0))
+                                .font_weight(gpui::FontWeight::MEDIUM)
                                 .text_color(rgb(0xffffff))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(
-                                    stats
-                                        .accumulated_credits
-                                        .clone()
-                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
-                                ),
+                                .child(lesson.subject_name.clone()),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child(
-                                    stats
-                                        .credits_progress
-                                        .clone()
-                                        .unwrap_or_default(),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_size(px(11.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child(stats.credits_details.clone().unwrap_or_default()),
-                        )
-                        .child(
-                            div()
-                                .mt(px(4.0))
-                                .w_full()
-                                .h(px(6.0))
-                                .rounded(px(3.0))
-                                .bg(rgb(0x253041))
-                                .overflow_hidden()
-                                .child(
-                                    div()
-                                        .w(relative(
-                                            stats.credits_completion_percent.unwrap_or(0.0) / 100.0,
-                                        ))
-                                        .h_full()
-                                        .rounded(px(3.0))
-                                        .bg(rgb(0x3b82f6)),
-                                ),
+                                .text_color(rgb(MUTED_TEXT))
+                                .child(format!("({})", lesson.class_code)),
                         ),
                 )
                 .child(
                     div()
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .child("ĐIỂM RÈN LUYỆN")
-                        .child(
-                            div()
-                                .text_size(px(30.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(
-                                    stats
-                                        .conduct_score
-                                        .clone()
-                                        .unwrap_or_else(|| "Chưa có dữ liệu".to_owned()),
-                                ),
-                        )
-                )
-                .child(
-                    div()
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .child("GPA HỌC KỲ TRƯỚC")
-                        .child(
-                            div()
-                                .text_size(px(30.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::BOLD)
-                                .child(stats.previous_semester_gpa.clone().unwrap_or_else(|| {
-                                    "Chưa có dữ liệu".to_owned()
-                                })),
-                        ),
-                )
-                .child(
-                    div()
-                        .col_span_full()
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .p(px(26.0))
-                        .text_color(rgb(0xffffff))
-                        .text_size(px(18.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .child("Thông báo từ nhà trường")
-                        .child(
-                            div()
-                                .text_size(px(14.0))
-                                .mt(px(12.0))
-                                .text_color(rgb(0xffffff))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child("Chúc mừng bạn đã hoàn thành 12 tín chỉ đầu tiên! Hãy tiếp tục cố gắng để đạt được mục tiêu tốt nghiệp."),
-                        ),
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap(px(10.0))
+                        .text_size(px(12.0))
+                        .text_color(rgb(MUTED_TEXT))
+                        .when_some(lesson.class_type.as_ref(), |this, kind| {
+                            this.child(
+                                div()
+                                    .px(px(6.0))
+                                    .py(px(2.0))
+                                    .rounded(px(4.0))
+                                    .bg(rgb(SUBTLE_BG))
+                                    .text_size(px(10.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0xe2e8f0))
+                                    .child(kind.to_uppercase()),
+                            )
+                        })
+                        .when(!lesson.room.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(lucide_icon(Icon::MapPin, 12.0, MUTED_TEXT))
+                                    .child(lesson.room.clone()),
+                            )
+                        })
+                        .when(!lesson.instructor.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(4.0))
+                                    .child(lucide_icon(Icon::UserRound, 12.0, MUTED_TEXT))
+                                    .child(lesson.instructor.clone()),
+                            )
+                        }),
                 ),
         )
         .child(
             div()
-                .grid()
-                .grid_cols(if narrow { 1 } else { 6 })
-                .gap(px(12.0))
-                .text_color(rgba(0xffffff))
-                .text_size(px(12.0))
-                .child(
+                .flex_shrink_0()
+                .px(px(8.0))
+                .py(px(3.0))
+                .rounded(px(6.0))
+                .bg(rgb(SUBTLE_BG))
+                .text_size(px(11.0))
+                .font_weight(gpui::FontWeight::MEDIUM)
+                .text_color(rgb(status_text_color))
+                .child(status_label),
+        )
+        .into_any_element()
+}
+
+fn pending_services_card(services: &[PendingService]) -> AnyElement {
+    card_shell()
+        .flex()
+        .flex_col()
+        .child(div().p(px(16.0)).child(card_header(
+            Icon::Inbox,
+            "Dịch vụ đang xử lý",
+            "Các phiếu yêu cầu chưa hoàn tất.",
+        )))
+        .child(
+            div()
+                .when(services.is_empty(), |this| {
+                    this.px(px(20.0)).pb(px(20.0)).child(
+                        div()
+                            .text_size(px(13.0))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child("Không có phiếu yêu cầu nào đang xử lý."),
+                    )
+                })
+                .children(services.iter().enumerate().map(|(index, service)| {
                     div()
-                        .col_span(4)
-                        .when(narrow, |this| this.col_span_full())
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
-                        .text_size(px(16.0))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .text_color(rgb(0xffffff))
-                        .child("Thời khóa biểu")
+                        .when(index > 0, |this| {
+                            this.border_t_1().border_color(rgb(PANEL_BORDER))
+                        })
+                        .px(px(20.0))
+                        .py(px(12.0))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(12.0))
                         .child(
                             div()
-                                .text_size(px(14.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child("Không có lịch học ngày hôm nay, chúc bạn nghỉ ngơi thật tốt!"),
-                        ),
+                                .flex_1()
+                                .min_w(px(0.0))
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.0))
+                                .child(
+                                    div()
+                                        .text_size(px(14.0))
+                                        .font_weight(gpui::FontWeight::MEDIUM)
+                                        .text_color(rgb(0xffffff))
+                                        .child(service.title.clone()),
+                                )
+                                .when(!service.meta.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .text_size(px(12.0))
+                                            .text_color(rgb(MUTED_TEXT))
+                                            .child(service.meta.clone()),
+                                    )
+                                }),
+                        )
+                        .when(!service.status.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .flex_shrink_0()
+                                    .px(px(8.0))
+                                    .py(px(3.0))
+                                    .rounded(px(6.0))
+                                    .bg(rgb(SUBTLE_BG))
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(0xe2e8f0))
+                                    .child(service.status.clone()),
+                            )
+                        })
+                })),
+        )
+        .into_any_element()
+}
+
+fn advisor_card(advisor: Option<&AcademicAdvisor>) -> AnyElement {
+    card_shell()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(card_header(
+            Icon::UserCheck,
+            "Cố vấn học tập",
+            "Liên hệ khi cần hỗ trợ về học vụ.",
+        ))
+        .child(match advisor {
+            Some(advisor) => div()
+                .flex()
+                .items_start()
+                .gap(px(12.0))
+                .child(
+                    div()
+                        .w(px(40.0))
+                        .h(px(40.0))
+                        .flex_shrink_0()
+                        .rounded(px(999.0))
+                        .bg(rgba(0x38bdf826))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(13.0))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(ACCENT_COLOR))
+                        .child(advisor.initials.clone()),
                 )
                 .child(
                     div()
-                        .col_span(2)
-                        .when(narrow, |this| this.col_span_full())
-                        .p(px(26.0))
-                        .bg(rgb(PANEL_COLOR))
-                        .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .rounded(px(8.0))
-                        .text_color(rgb(0xffffff))
-                        .font_weight(gpui::FontWeight::BOLD)
-                        .text_size(px(16.0))
-                        .child("Cố vấn học tập")
+                        .flex_1()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(6.0))
                         .child(
                             div()
                                 .text_size(px(14.0))
-                                .text_color(rgba(0xffffffa3))
-                                .font_weight(gpui::FontWeight::NORMAL)
-                                .child("Chưa có dữ liệu"),
-                        ),
-                ),
-            )
+                                .font_weight(gpui::FontWeight::MEDIUM)
+                                .text_color(rgb(0xffffff))
+                                .child(advisor.name.clone()),
+                        )
+                        .when_some(advisor.email.as_ref(), |this, email| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(MUTED_TEXT))
+                                    .child(lucide_icon(Icon::Mail, 13.0, MUTED_TEXT))
+                                    .child(email.clone()),
+                            )
+                        })
+                        .when_some(advisor.phone.as_ref(), |this, phone| {
+                            this.child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(MUTED_TEXT))
+                                    .child(lucide_icon(Icon::Phone, 13.0, MUTED_TEXT))
+                                    .child(phone.clone()),
+                            )
+                        }),
+                )
+                .into_any_element(),
+            None => div()
+                .text_size(px(13.0))
+                .text_color(rgb(MUTED_TEXT))
+                .child("Chưa có dữ liệu")
+                .into_any_element(),
+        })
+        .into_any_element()
+}
+
+fn gpa_trend_card(points: &[GpaTrendPoint]) -> AnyElement {
+    card_shell()
+        .p(px(16.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .child(card_header(
+            Icon::ChartLine,
+            "Diễn biến GPA",
+            "So sánh GPA học kỳ gần nhất.",
+        ))
+        .child(if points.is_empty() {
+            div()
+                .text_size(px(13.0))
+                .text_color(rgb(MUTED_TEXT))
+                .child("Chưa có dữ liệu")
+                .into_any_element()
+        } else {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(8.0))
+                .child(
+                    div()
+                        .h(px(120.0))
+                        .px(px(4.0))
+                        .flex()
+                        .items_end()
+                        .gap(px(12.0))
+                        .children(points.iter().map(|point| {
+                            div()
+                                .flex_1()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(6.0))
+                                .child(
+                                    div()
+                                        .text_size(px(12.0))
+                                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                                        .text_color(rgb(0xffffff))
+                                        .child(point.value_text.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .h(px(point.height_px.clamp(4.0, 92.0)))
+                                        .rounded_t(px(6.0))
+                                        .bg(rgb(PRIMARY_COLOR)),
+                                )
+                        })),
+                )
+                .child(div().px(px(4.0)).flex().items_end().gap(px(12.0)).children(
+                    points.iter().map(|point| {
+                        div()
+                            .flex_1()
+                            .text_center()
+                            .text_size(px(10.0))
+                            .text_color(rgb(MUTED_TEXT))
+                            .child(point.label.to_uppercase())
+                    }),
+                ))
+                .into_any_element()
+        })
+        .into_any_element()
+}
+
+fn initials_from_name(name: &str) -> String {
+    let initials: String = name
+        .split_whitespace()
+        .filter_map(|word| word.chars().next())
+        .take(2)
+        .collect();
+    if initials.is_empty() {
+        "SV".to_owned()
+    } else {
+        initials.to_uppercase()
+    }
 }

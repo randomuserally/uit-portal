@@ -409,14 +409,26 @@ fn render_daily_quota(quota: &nms_api::Quota) -> impl IntoElement {
         )
         .child(
             div()
+                .w_full()
+                .min_w(px(0.0))
                 .flex()
+                .flex_wrap()
                 .items_center()
                 .justify_between()
-                .gap(px(12.0))
+                .gap(px(8.0))
                 .text_size(px(12.0))
                 .text_color(rgb(MUTED))
-                .child(format!("{description} ({percent:.1}%)"))
-                .child(format!("Cập nhật {}", display_or_dash(&daily.updated_at))),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w(px(180.0))
+                        .child(format!("{description} ({percent:.1}%)")),
+                )
+                .child(
+                    div()
+                        .flex_shrink_0()
+                        .child(format!("Cập nhật {}", display_or_dash(&daily.updated_at))),
+                ),
         )
 }
 
@@ -532,7 +544,7 @@ fn render_month_quota(quota: &nms_api::Quota) -> impl IntoElement {
                     )
                 } else {
                     quota.status_desc.clone()
-                })
+                }),
         )
 }
 

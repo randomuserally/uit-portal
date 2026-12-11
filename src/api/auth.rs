@@ -6,7 +6,7 @@ use reqwest::{
     header::{CONTENT_TYPE, COOKIE},
     redirect::Policy,
 };
-use scraper::{Html, Selector};
+use scraper::{ElementRef, Html, Selector};
 use std::{
     collections::HashMap,
     future::Future,
@@ -54,8 +54,52 @@ pub struct PortalProfile {
     pub dashboard_stats: DashboardStats,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HeaderBadge {
+    pub text: String,
+    pub is_role_badge: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchoolAnnouncement {
+    pub title: String,
+    pub deadline: Option<String>,
+    pub body: String,
+    pub is_warning: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PendingService {
+    pub title: String,
+    pub meta: String,
+    pub status: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AcademicAdvisor {
+    pub initials: String,
+    pub name: String,
+    pub email: Option<String>,
+    pub phone: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct GpaTrendPoint {
+    pub label: String,
+    pub value_text: String,
+    pub height_px: f32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NewsItem {
+    pub title: String,
+    pub meta: Option<String>,
+    pub href: Option<String>,
+}
+
 #[derive(Clone, Default)]
 pub struct DashboardStats {
+    pub header_badges: Vec<HeaderBadge>,
     pub cumulative_gpa: Option<String>,
     pub accumulated_credits: Option<String>,
     pub credits_progress: Option<String>,
@@ -63,6 +107,12 @@ pub struct DashboardStats {
     pub credits_completion_percent: Option<f32>,
     pub conduct_score: Option<String>,
     pub previous_semester_gpa: Option<String>,
+    pub announcements_subtitle: Option<String>,
+    pub announcements: Vec<SchoolAnnouncement>,
+    pub pending_services: Vec<PendingService>,
+    pub advisor: Option<AcademicAdvisor>,
+    pub gpa_trend: Vec<GpaTrendPoint>,
+    pub news: Vec<NewsItem>,
 }
 
 pub struct ProfilePhoto {
@@ -598,24 +648,42 @@ fn extract_student_profile(html: &str) -> Result<PortalProfile> {
     })
 }
 
+fn selector(pattern: &str) -> Result<Selector> {
+    Selector::parse(pattern).map_err(|error| anyhow!("invalid selector `{pattern}`: {error}"))
+}
+
+fn normalize_element_text(element: ElementRef<'_>) -> String {
+    element
+        .text()
+        .collect::<String>()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn find_card_by_title<'a>(document: &'a Html, title: &str) -> Result<Option<ElementRef<'a>>> {
+    let card_selector = selector("div.rounded-xl.border.bg-card")?;
+    let heading_selector = selector("div.font-heading.font-semibold")?;
+    for card in document.select(&card_selector) {
+        if let Some(heading) = card.select(&heading_selector).next()
+            && normalize_element_text(heading).eq_ignore_ascii_case(title)
+        {
+            return Ok(Some(card));
+        }
+    }
+    Ok(None)
+}
+
 fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardStats> {
-    let card_selector = Selector::parse("section[aria-label='Chỉ số tổng quan'] > div")
-        .map_err(|error| anyhow!("invalid dashboard-card selector: {error}"))?;
-    let paragraph_selector = Selector::parse("p")
-        .map_err(|error| anyhow!("invalid dashboard-text selector: {error}"))?;
-    let progress_selector = Selector::parse("div[style*='width']")
-        .map_err(|error| anyhow!("invalid dashboard-progress selector: {error}"))?;
+    let card_selector = selector("section[aria-label='Chỉ số tổng quan'] > div")?;
+    let paragraph_selector = selector("p")?;
+    let progress_selector = selector("div[style*='width']")?;
 
     let mut stats = DashboardStats::default();
+    stats.header_badges = extract_header_badges(document)?;
+
     for card in document.select(&card_selector) {
-        let mut paragraphs = card.select(&paragraph_selector).map(|paragraph| {
-            paragraph
-                .text()
-                .collect::<String>()
-                .split_whitespace()
-                .collect::<Vec<_>>()
-                .join(" ")
-        });
+        let mut paragraphs = card.select(&paragraph_selector).map(normalize_element_text);
         let Some(label) = paragraphs.next() else {
             continue;
         };
@@ -640,7 +708,276 @@ fn extract_dashboard_stats_from_document(document: &Html) -> Result<DashboardSta
         }
     }
 
+    let (announcements_subtitle, announcements) = extract_announcements(document)?;
+    stats.announcements_subtitle = announcements_subtitle;
+    stats.announcements = announcements;
+    stats.pending_services = extract_pending_services(document)?;
+    stats.advisor = extract_advisor(document)?;
+    stats.gpa_trend = extract_gpa_trend(document)?;
+    stats.news = extract_news(document)?;
+
     Ok(stats)
+}
+
+fn extract_header_badges(document: &Html) -> Result<Vec<HeaderBadge>> {
+    let badge_selector = selector("header.rounded-xl > div > div + div > span")?;
+    Ok(document
+        .select(&badge_selector)
+        .filter_map(|span| {
+            let text = normalize_element_text(span);
+            if text.is_empty() {
+                return None;
+            }
+            let is_role_badge = span
+                .value()
+                .attr("class")
+                .is_some_and(|classes| classes.contains("role-student"));
+            Some(HeaderBadge {
+                text,
+                is_role_badge,
+            })
+        })
+        .collect())
+}
+
+fn extract_announcements(document: &Html) -> Result<(Option<String>, Vec<SchoolAnnouncement>)> {
+    let Some(card) = find_card_by_title(document, "Thông báo từ nhà trường")? else {
+        return Ok((None, Vec::new()));
+    };
+
+    let subtitle_selector = selector("div.text-sm.text-muted-foreground")?;
+    let article_selector = selector("article")?;
+    let title_selector = selector("header h3")?;
+    let deadline_selector = selector("header span")?;
+    let prose_selector = selector("div.prose")?;
+    let paragraph_selector = selector("p")?;
+
+    let subtitle = card
+        .select(&subtitle_selector)
+        .next()
+        .map(normalize_element_text)
+        .filter(|s| !s.is_empty());
+
+    let mut announcements = Vec::new();
+    for article in card.select(&article_selector) {
+        let Some(title) = article
+            .select(&title_selector)
+            .next()
+            .map(normalize_element_text)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+
+        let deadline = article
+            .select(&deadline_selector)
+            .next()
+            .map(normalize_element_text)
+            .filter(|s| !s.is_empty());
+
+        let body = if let Some(prose) = article.select(&prose_selector).next() {
+            let paragraphs: Vec<String> = prose
+                .select(&paragraph_selector)
+                .map(normalize_element_text)
+                .filter(|s| !s.is_empty())
+                .collect();
+            if paragraphs.is_empty() {
+                normalize_element_text(prose)
+            } else {
+                paragraphs.join("\n")
+            }
+        } else {
+            String::new()
+        };
+
+        let is_warning = article
+            .value()
+            .attr("class")
+            .is_some_and(|classes| classes.contains("amber") || classes.contains("warning"));
+
+        announcements.push(SchoolAnnouncement {
+            title,
+            deadline,
+            body,
+            is_warning,
+        });
+    }
+
+    Ok((subtitle, announcements))
+}
+
+fn extract_pending_services(document: &Html) -> Result<Vec<PendingService>> {
+    let Some(card) = find_card_by_title(document, "Dịch vụ đang xử lý")? else {
+        return Ok(Vec::new());
+    };
+
+    let item_selector = selector("ul > li")?;
+    let paragraph_selector = selector("p")?;
+    let status_selector = selector("li > span")?;
+
+    let mut services = Vec::new();
+    for item in card.select(&item_selector) {
+        let mut paragraphs = item.select(&paragraph_selector).map(normalize_element_text);
+        let Some(title) = paragraphs.next().filter(|s| !s.is_empty()) else {
+            continue;
+        };
+        let meta = paragraphs.next().unwrap_or_default();
+        let status = item
+            .select(&status_selector)
+            .next()
+            .map(normalize_element_text)
+            .unwrap_or_default();
+
+        services.push(PendingService {
+            title,
+            meta,
+            status,
+        });
+    }
+
+    Ok(services)
+}
+
+fn extract_advisor(document: &Html) -> Result<Option<AcademicAdvisor>> {
+    let Some(card) = find_card_by_title(document, "Cố vấn học tập")? else {
+        return Ok(None);
+    };
+
+    let initials_selector = selector("span.rounded-full")?;
+    let name_selector = selector("p.font-medium")?;
+    let mailto_selector = selector("a[href^='mailto:']")?;
+    let tel_selector = selector("a[href^='tel:']")?;
+
+    let Some(name) = card
+        .select(&name_selector)
+        .next()
+        .map(normalize_element_text)
+        .filter(|s| !s.is_empty())
+    else {
+        return Ok(None);
+    };
+
+    let initials = card
+        .select(&initials_selector)
+        .next()
+        .map(normalize_element_text)
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| {
+            name.split_whitespace()
+                .filter_map(|word| word.chars().next())
+                .take(2)
+                .collect()
+        });
+
+    let email = card
+        .select(&mailto_selector)
+        .next()
+        .map(normalize_element_text)
+        .filter(|s| !s.is_empty());
+
+    let phone = card
+        .select(&tel_selector)
+        .next()
+        .map(normalize_element_text)
+        .filter(|s| !s.is_empty());
+
+    Ok(Some(AcademicAdvisor {
+        initials,
+        name,
+        email,
+        phone,
+    }))
+}
+
+fn extract_gpa_trend(document: &Html) -> Result<Vec<GpaTrendPoint>> {
+    let Some(card) = find_card_by_title(document, "Diễn biến GPA")? else {
+        return Ok(Vec::new());
+    };
+
+    let bar_selector = selector("div[role='img'] > div")?;
+    let value_selector = selector("span")?;
+    let height_selector = selector("div[style*='height']")?;
+    let label_selector = selector("div.mt-2 > span")?;
+
+    let bars: Vec<(String, f32)> = card
+        .select(&bar_selector)
+        .map(|bar| {
+            let value_text = bar
+                .select(&value_selector)
+                .next()
+                .map(normalize_element_text)
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(|| "—".to_owned());
+            let height_px = bar
+                .select(&height_selector)
+                .find_map(|el| el.value().attr("style"))
+                .and_then(parse_height_px)
+                .unwrap_or(4.0);
+            (value_text, height_px)
+        })
+        .collect();
+
+    let labels: Vec<String> = card
+        .select(&label_selector)
+        .map(normalize_element_text)
+        .collect();
+
+    Ok(bars
+        .into_iter()
+        .zip(labels)
+        .map(|((value_text, height_px), label)| GpaTrendPoint {
+            label,
+            value_text,
+            height_px,
+        })
+        .collect())
+}
+
+fn extract_news(document: &Html) -> Result<Vec<NewsItem>> {
+    let Some(card) = find_card_by_title(document, "Tin tức mới nhất")? else {
+        return Ok(Vec::new());
+    };
+
+    let item_selector = selector("ul > li")?;
+    let link_selector = selector("a")?;
+    let paragraph_selector = selector("p")?;
+
+    let mut news = Vec::new();
+    for item in card.select(&item_selector) {
+        let link = item.select(&link_selector).next();
+        let href = link
+            .and_then(|el| el.value().attr("href"))
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned);
+
+        let mut paragraphs = item.select(&paragraph_selector).map(normalize_element_text);
+        let title = paragraphs
+            .next()
+            .filter(|s| !s.is_empty())
+            .or_else(|| link.map(normalize_element_text).filter(|s| !s.is_empty()))
+            .unwrap_or_else(|| normalize_element_text(item));
+        if title.is_empty() {
+            continue;
+        }
+        let meta = paragraphs.next().filter(|s| !s.is_empty());
+
+        news.push(NewsItem { title, meta, href });
+    }
+
+    Ok(news)
+}
+
+fn parse_height_px(style: &str) -> Option<f32> {
+    let height = style.split(';').find_map(|declaration| {
+        let (property, value) = declaration.split_once(':')?;
+        property
+            .trim()
+            .eq_ignore_ascii_case("height")
+            .then(|| value.trim().strip_suffix("px").or(Some(value.trim())))?
+    })?;
+    let px = height.parse::<f32>().ok()?;
+    px.is_finite().then(|| px.max(4.0))
 }
 
 fn parse_width_percentage(style: &str) -> Option<f32> {
@@ -772,6 +1109,128 @@ mod tests {
         assert!(stats.accumulated_credits.is_none());
         assert!(stats.conduct_score.is_none());
         assert!(stats.previous_semester_gpa.is_none());
+        assert!(stats.announcements.is_empty());
+        assert!(stats.pending_services.is_empty());
+        assert!(stats.advisor.is_none());
+        assert!(stats.gpa_trend.is_empty());
+        assert!(stats.news.is_empty());
+    }
+
+    #[test]
+    fn extracts_dashboard_cards_and_optional_announcements() {
+        let html = r##"
+            <main id="main-content">
+                <header class="rounded-xl border border-border bg-card p-5">
+                    <div class="flex flex-col sm:flex-row">
+                        <div class="flex items-start gap-4"></div>
+                        <div class="flex flex-col">
+                            <span class="border-border">Đang học</span>
+                            <span class="bg-role-student/15 text-role-student">2026</span>
+                            <span class="border-border">2026-2027</span>
+                        </div>
+                    </div>
+                </header>
+                <div class="rounded-xl border border-border bg-card">
+                    <div class="flex flex-col p-4">
+                        <div class="font-heading font-semibold">Thông báo từ nhà trường</div>
+                        <div class="text-sm text-muted-foreground">1 thông báo đang hiệu lực.</div>
+                    </div>
+                    <div class="p-4 pt-0">
+                        <article class="rounded-md border p-3 border-amber-500/40 bg-amber-500/10">
+                            <header>
+                                <h3>Thu học phí đợt 2 — HK1 năm học 2026-2027</h3>
+                                <span>Đến 13/12/2026</span>
+                            </header>
+                            <div class="prose"><p>Trường đang triển khai <b>thu học phí đợt 2</b>.</p></div>
+                        </article>
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-card">
+                    <div class="p-4"><div class="font-heading font-semibold">Dịch vụ đang xử lý</div></div>
+                    <div class="p-0">
+                        <ul>
+                            <li>
+                                <a href="#"><p>Xác nhận sinh viên</p><p>Nộp ngày 26/08/2026 · Mã DASH-1</p></a>
+                                <span>Đã in - Chờ phát</span>
+                            </li>
+                        </ul>
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-card">
+                    <div class="p-4"><div class="font-heading font-semibold">Cố vấn học tập</div></div>
+                    <div class="p-4 pt-0">
+                        <span class="rounded-full"><span>PQ</span></span>
+                        <p class="font-medium">Phạm Minh Quân</p>
+                        <a href="mailto:quanpm@uit.edu.vn">quanpm@uit.edu.vn</a>
+                        <a href="tel:0937751160">0937751160</a>
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-card">
+                    <div class="p-4"><div class="font-heading font-semibold">Diễn biến GPA</div></div>
+                    <div class="p-4 pt-0">
+                        <div role="img">
+                            <div><span>—</span><div style="height:4px"></div></div>
+                            <div><span>3.20</span><div style="height:72px"></div></div>
+                            <div><span>3.10</span><div style="height:68px"></div></div>
+                        </div>
+                        <div class="mt-2">
+                            <span>HK trước-trước</span>
+                            <span>HK trước</span>
+                            <span>Tích lũy</span>
+                        </div>
+                    </div>
+                </div>
+                <div class="rounded-xl border border-border bg-card">
+                    <div class="p-4"><div class="font-heading font-semibold">Tin tức mới nhất</div></div>
+                    <div class="p-0"><ul></ul></div>
+                </div>
+            </main>
+        "##;
+        let document = Html::parse_document(html);
+        let stats = extract_dashboard_stats_from_document(&document).unwrap();
+
+        assert_eq!(stats.header_badges.len(), 3);
+        assert_eq!(stats.header_badges[0].text, "Đang học");
+        assert!(!stats.header_badges[0].is_role_badge);
+        assert_eq!(stats.header_badges[1].text, "2026");
+        assert!(stats.header_badges[1].is_role_badge);
+        assert_eq!(stats.header_badges[2].text, "2026-2027");
+
+        assert_eq!(
+            stats.announcements_subtitle.as_deref(),
+            Some("1 thông báo đang hiệu lực.")
+        );
+        assert_eq!(stats.announcements.len(), 1);
+        assert_eq!(
+            stats.announcements[0].title,
+            "Thu học phí đợt 2 — HK1 năm học 2026-2027"
+        );
+        assert_eq!(
+            stats.announcements[0].deadline.as_deref(),
+            Some("Đến 13/12/2026")
+        );
+        assert_eq!(
+            stats.announcements[0].body,
+            "Trường đang triển khai thu học phí đợt 2."
+        );
+        assert!(stats.announcements[0].is_warning);
+
+        assert_eq!(stats.pending_services.len(), 1);
+        assert_eq!(stats.pending_services[0].title, "Xác nhận sinh viên");
+        assert_eq!(stats.pending_services[0].status, "Đã in - Chờ phát");
+
+        let advisor = stats.advisor.as_ref().unwrap();
+        assert_eq!(advisor.initials, "PQ");
+        assert_eq!(advisor.name, "Phạm Minh Quân");
+        assert_eq!(advisor.email.as_deref(), Some("quanpm@uit.edu.vn"));
+        assert_eq!(advisor.phone.as_deref(), Some("0937751160"));
+
+        assert_eq!(stats.gpa_trend.len(), 3);
+        assert_eq!(stats.gpa_trend[1].value_text, "3.20");
+        assert_eq!(stats.gpa_trend[1].height_px, 72.0);
+        assert_eq!(stats.gpa_trend[1].label, "HK trước");
+
+        assert!(stats.news.is_empty());
     }
 
     #[test]
