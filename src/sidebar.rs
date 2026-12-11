@@ -583,6 +583,7 @@ impl SidebarApp {
         compact: bool,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
+        let is_macos = cfg!(target_os = "macos");
         let title_color = rgb(0xe4f0f4);
         let icon_color = rgb(0xb7d4df);
         let maintenance_message = self.maintenance_notification.clone();
@@ -606,6 +607,9 @@ impl SidebarApp {
             .border_b_1()
             .border_color(rgb(0x0d3d52))
             .font_family("Be Vietnam Pro")
+            .when(is_macos && (sidebar_detached || login), |this| {
+                this.child(div().w(px(80.0)).h_full().flex_shrink_0())
+            })
             .when(sidebar_detached, |this| {
                 this.child(
                     div()
@@ -744,58 +748,60 @@ impl SidebarApp {
                         .child(self.current_time.clone()),
                 )
             })
-            .child(Self::titlebar_button(
-                WindowControlArea::Min,
-                div().w(px(10.0)).h(px(1.0)).bg(icon_color),
-                0x26374a,
-                compact,
-            ))
-            .child(Self::titlebar_button(
-                WindowControlArea::Max,
-                if maximized {
-                    div()
-                        .relative()
-                        .w(px(14.0))
-                        .h(px(14.0))
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(1.0))
-                                .left(px(4.0))
-                                .w(px(9.0))
-                                .h(px(9.0))
-                                .border_1()
-                                .border_color(icon_color)
-                                .bg(rgb(0x101a2a)),
-                        )
-                        .child(
-                            div()
-                                .absolute()
-                                .top(px(4.0))
-                                .left(px(1.0))
-                                .w(px(9.0))
-                                .h(px(9.0))
-                                .border_1()
-                                .border_color(icon_color),
-                        )
-                        .into_any_element()
-                } else {
-                    div()
-                        .w(px(11.0))
-                        .h(px(11.0))
-                        .border_1()
-                        .border_color(icon_color)
-                        .into_any_element()
-                },
-                0x26374a,
-                compact,
-            ))
-            .child(Self::titlebar_button(
-                WindowControlArea::Close,
-                div().text_size(px(19.0)).text_color(title_color).child("×"),
-                0xc42b3b,
-                compact,
-            ))
+            .when(!is_macos, |this| {
+                this.child(Self::titlebar_button(
+                    WindowControlArea::Min,
+                    div().w(px(10.0)).h(px(1.0)).bg(icon_color),
+                    0x26374a,
+                    compact,
+                ))
+                .child(Self::titlebar_button(
+                    WindowControlArea::Max,
+                    if maximized {
+                        div()
+                            .relative()
+                            .w(px(14.0))
+                            .h(px(14.0))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(1.0))
+                                    .left(px(4.0))
+                                    .w(px(9.0))
+                                    .h(px(9.0))
+                                    .border_1()
+                                    .border_color(icon_color)
+                                    .bg(rgb(0x101a2a)),
+                            )
+                            .child(
+                                div()
+                                    .absolute()
+                                    .top(px(4.0))
+                                    .left(px(1.0))
+                                    .w(px(9.0))
+                                    .h(px(9.0))
+                                    .border_1()
+                                    .border_color(icon_color),
+                            )
+                            .into_any_element()
+                    } else {
+                        div()
+                            .w(px(11.0))
+                            .h(px(11.0))
+                            .border_1()
+                            .border_color(icon_color)
+                            .into_any_element()
+                    },
+                    0x26374a,
+                    compact,
+                ))
+                .child(Self::titlebar_button(
+                    WindowControlArea::Close,
+                    div().text_size(px(19.0)).text_color(title_color).child("×"),
+                    0xc42b3b,
+                    compact,
+                ))
+            })
             .when(self.loading_bar.phase != LoadingBarPhase::Idle, |this| {
                 let progress = self.loading_bar.progress.clamp(0.0, 1.0);
                 let opacity = self.loading_bar.opacity.clamp(0.0, 1.0);
@@ -1217,6 +1223,16 @@ impl SidebarApp {
                 blur_radius: px(12.0),
                 spread_radius: px(0.0),
             }])
+            .when(cfg!(target_os = "macos"), |this| {
+                this.child(
+                    div()
+                        .h(px(40.0))
+                        .flex_shrink_0()
+                        .bg(rgb(0x101a2a))
+                        .border_b_1()
+                        .border_color(rgb(0x0d3d52)),
+                )
+            })
             .child(
                 div()
                     .id("sidebar-scroll")
