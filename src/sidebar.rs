@@ -18,10 +18,11 @@ use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
 use crate::nav::nms::NmsPage;
-use crate::nav::profile::{clear_photo_cache, profile};
+use crate::nav::profile::ProfilePage;
 use crate::nav::score_table::ScoreTablePage;
 use crate::nav::timetable::TimetablePage;
 use crate::tabs::{SECTIONS, Tab};
+use crate::user_settings::UserSettings;
 use lucide_static_svg::Icon;
 
 const SIDEBAR_WIDTH: f32 = 240.0;
@@ -63,6 +64,8 @@ fn tab_icon(tab: Tab) -> Icon {
         Tab::DangKyNgoaiTru => Icon::House,
         Tab::DangKyKhamSucKhoe => Icon::HeartPulse,
         Tab::BangThong => Icon::Wifi,
+        Tab::TrangCuaToi => Icon::LayoutDashboard,
+        Tab::CaiDat => Icon::Settings,
     }
 }
 
@@ -286,12 +289,14 @@ pub struct SidebarApp {
     conduct_score_page: Entity<ConductScorePage>,
     score_table_page: Entity<ScoreTablePage>,
     nms_page: Entity<NmsPage>,
+    profile_page: Entity<ProfilePage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
     auth_transition: AuthTransition,
     auth_transition_id: u64,
     active_tab: Tab,
     displayed_tab: Tab,
+    customizable_enabled: bool,
     page_opacity: f32,
     page_transitioning: bool,
     current_time: String,
@@ -324,12 +329,23 @@ pub struct SidebarApp {
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let (settings, settings_error) = match crate::user_settings::load() {
+            Ok(settings) => (settings, None),
+            Err(error) => (
+                UserSettings::default(),
+                Some(format!("Could not load user settings: {error:#}")),
+            ),
+        };
         let login_page = cx.new(LoginPage::new);
         let timetable_page = cx.new(TimetablePage::new);
         let conduct_score_page = cx.new(ConductScorePage::new);
         let score_table_page = cx.new(ScoreTablePage::new);
         let nms_page = cx.new(NmsPage::new);
+        let profile_page = cx.new(ProfilePage::new);
         let error_dialog = cx.new(ErrorDialog::new);
+        if let Some(error) = settings_error {
+            error_dialog.update(cx, |dialog, cx| dialog.report(error, cx));
+        }
         cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
         cx.observe(&timetable_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&conduct_score_page, |_, _, cx| cx.notify())
@@ -337,6 +353,7 @@ impl SidebarApp {
         cx.observe(&score_table_page, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&nms_page, |_, _, cx| cx.notify()).detach();
+        cx.observe(&profile_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
             let (auth_ready, authenticated, reported_error) = {
                 let page = login_page.read(cx);
@@ -348,6 +365,10 @@ impl SidebarApp {
                 )
             };
             this.set_maintenance_active(auth_ready && authenticated, cx);
+            if auth_ready && !authenticated {
+                this.profile_page
+                    .update(cx, |page, cx| page.reset_if_loaded(cx));
+            }
             if let Some((sequence, error, notify)) = reported_error
                 && this.last_login_error_sequence != sequence
             {
@@ -436,12 +457,14 @@ impl SidebarApp {
             conduct_score_page,
             score_table_page,
             nms_page,
+            profile_page,
             error_dialog,
             last_login_error_sequence: 0,
             auth_transition: AuthTransition::Login,
             auth_transition_id: 0,
             active_tab: Tab::default(),
             displayed_tab: Tab::default(),
+            customizable_enabled: settings.customizable_enabled,
             page_opacity: 1.0,
             page_transitioning: false,
             sidebar_open: false,
@@ -931,6 +954,9 @@ impl SidebarApp {
     }
 
     fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab == Tab::TrangCuaToi && !self.customizable_enabled {
+            return;
+        }
         let previous_tab = self.active_tab;
         let changed = self.active_tab != tab;
         self.active_tab = tab;
@@ -953,6 +979,9 @@ impl SidebarApp {
             self.score_table_page.update(cx, |page, cx| page.load(cx));
         } else if tab == Tab::DiemRenLuyen {
             self.conduct_score_page.update(cx, |page, cx| page.load(cx));
+        } else if tab == Tab::HoSoCaNhan {
+            self.profile_page
+                .update(cx, |page, cx| page.load_if_idle(cx));
         }
         if tab == Tab::BangThong {
             self.nms_page
@@ -962,6 +991,144 @@ impl SidebarApp {
                 .update(cx, |page, cx| page.set_active(false, cx));
         }
         cx.notify();
+    }
+
+    fn toggle_customization(&mut self, cx: &mut Context<Self>) {
+        let settings = UserSettings {
+            customizable_enabled: !self.customizable_enabled,
+        };
+        if let Err(error) = crate::user_settings::save(&settings) {
+            self.error_dialog.update(cx, |dialog, cx| {
+                dialog.report(format!("Could not save user settings: {error:#}"), cx)
+            });
+            return;
+        }
+        self.customizable_enabled = settings.customizable_enabled;
+        cx.notify();
+    }
+
+    fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .max_w(px(900.0))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(20.0))
+            .font_family("Be Vietnam Pro")
+            .child(
+                div()
+                    .text_size(px(26.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xe4f0f4))
+                    .child("Cài đặt"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap(px(20.0))
+                    .p(px(20.0))
+                    .rounded(px(12.0))
+                    .bg(rgb(0x151f31))
+                    .border_1()
+                    .border_color(rgb(0x293449))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .text_size(px(16.0))
+                                    .font_weight(gpui::FontWeight::MEDIUM)
+                                    .text_color(rgb(0xe4f0f4))
+                                    .child("Tùy chỉnh giao diện"),
+                            )
+                            .child(
+                                div()
+                                    .text_size(px(13.0))
+                                    .text_color(rgb(0xb7d4df))
+                                    .child("Bật các tính năng cá nhân hóa thử nghiệm của cổng thông tin."),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("customization-toggle")
+                            .flex_shrink_0()
+                            .px(px(14.0))
+                            .py(px(8.0))
+                            .rounded(px(8.0))
+                            .bg(rgb(if self.customizable_enabled {
+                                0x0a627d
+                            } else {
+                                0x293449
+                            }))
+                            .text_color(rgb(0xffffff))
+                            .text_size(px(13.0))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_customization(cx);
+                            }))
+                            .child(if self.customizable_enabled {
+                                "Đang bật"
+                            } else {
+                                "Đang tắt"
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .p(px(16.0))
+                    .rounded(px(10.0))
+                    .bg(rgb(0x101a2a))
+                    .border_1()
+                    .border_color(rgb(0x293449))
+                    .text_size(px(13.0))
+                    .text_color(rgb(0xb7d4df))
+                    .child(
+                        "Các tùy chọn nền, biểu tượng và bố cục sẽ được bổ sung dần trong những phiên bản thử nghiệm tiếp theo.",
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn custom_page(&self) -> gpui::AnyElement {
+        div()
+            .w_full()
+            .max_w(px(1100.0))
+            .mx_auto()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .font_family("Be Vietnam Pro")
+            .child(
+                div()
+                    .text_size(px(26.0))
+                    .font_weight(gpui::FontWeight::BOLD)
+                    .text_color(rgb(0xe4f0f4))
+                    .child("Trang của tôi"),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .min_h(px(240.0))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.0))
+                    .rounded(px(12.0))
+                    .bg(rgb(0x151f31))
+                    .border_1()
+                    .border_color(rgb(0x293449))
+                    .text_size(px(14.0))
+                    .text_color(rgb(0xb7d4df))
+                    .child(
+                        "Không gian cá nhân đã bật. Các widget và tùy chỉnh bố cục sẽ có trong bản thử nghiệm tiếp theo.",
+                    ),
+            )
+            .into_any_element()
     }
 
     fn animate_page_transition(&mut self, cx: &mut Context<Self>) {
@@ -1141,7 +1308,6 @@ impl SidebarApp {
         self.set_maintenance_active(false, cx);
         self.auth_transition_id = self.auth_transition_id.wrapping_add(1);
         self.auth_transition = AuthTransition::Login;
-        clear_photo_cache(window, cx);
         self.login_page
             .update(cx, |page, cx| page.logout(window, cx));
         cx.notify();
@@ -1364,7 +1530,53 @@ impl SidebarApp {
                                             .child(*header),
                                     )
                                     .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
-                            })),
+                            }))
+                            .when(self.customizable_enabled, |this| {
+                                let tab_layouts = Rc::clone(&self.tab_layouts);
+                                this.child(
+                                    div()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(2.0))
+                                        .mt(px(12.0))
+                                        .on_children_prepainted(move |bounds, _, _| {
+                                            if let Some(&bound) = bounds.get(1) {
+                                                tab_layouts
+                                                    .borrow_mut()
+                                                    .tabs
+                                                    .insert(Tab::TrangCuaToi, bound);
+                                            }
+                                        })
+                                        .child(
+                                            div()
+                                                .px(px(12.0))
+                                                .pb(px(4.0))
+                                                .text_size(px(11.0))
+                                                .text_color(rgb(0xb7d4df))
+                                                .child("CÁ NHÂN"),
+                                        )
+                                        .child(self.nav_button(Tab::TrangCuaToi, cx)),
+                                )
+                            })
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(2.0))
+                                    .mt(px(12.0))
+                                    .on_children_prepainted({
+                                        let tab_layouts = Rc::clone(&self.tab_layouts);
+                                        move |bounds, _, _| {
+                                            if let Some(&bound) = bounds.first() {
+                                                tab_layouts
+                                                    .borrow_mut()
+                                                    .tabs
+                                                    .insert(Tab::CaiDat, bound);
+                                            }
+                                        }
+                                    })
+                                    .child(self.nav_button(Tab::CaiDat, cx)),
+                            ),
                     ),
             )
             .into_any_element()
@@ -1376,7 +1588,8 @@ impl Render for SidebarApp {
         let any_loading = self.timetable_page.read(cx).is_loading()
             || self.conduct_score_page.read(cx).is_loading()
             || self.score_table_page.read(cx).is_loading()
-            || self.nms_page.read(cx).is_loading();
+            || self.nms_page.read(cx).is_loading()
+            || self.profile_page.read(cx).is_loading();
         self.loading_bar.step(any_loading, window);
 
         if self.auth_transition == AuthTransition::FadingInDashboard
@@ -1488,11 +1701,13 @@ impl Render for SidebarApp {
                         &today_timetable,
                     )
                     .into_any_element(),
-                    Tab::HoSoCaNhan => profile(dashboard_narrow).into_any_element(),
+                    Tab::HoSoCaNhan => self.profile_page.clone().into_any_element(),
                     Tab::ThoiKhoaBieu => self.timetable_page.clone().into_any_element(),
                     Tab::BangDiem => self.score_table_page.clone().into_any_element(),
                     Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
+                    Tab::TrangCuaToi => self.custom_page(),
+                    Tab::CaiDat => self.settings_page(cx),
                     tab => div()
                         .w_full()
                         .flex()

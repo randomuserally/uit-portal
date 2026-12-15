@@ -30,6 +30,8 @@ pub enum Tab {
     DangKyNgoaiTru,
     DangKyKhamSucKhoe,
     BangThong,
+    TrangCuaToi,
+    CaiDat,
 }
 
 impl Tab {
@@ -58,6 +60,8 @@ impl Tab {
             Self::DangKyNgoaiTru => "Đăng ký ngoại trú & tạm trú",
             Self::DangKyKhamSucKhoe => "Đăng ký khám sức khỏe",
             Self::BangThong => "Băng thông",
+            Self::TrangCuaToi => "Trang của tôi",
+            Self::CaiDat => "Cài đặt",
         }
     }
 }

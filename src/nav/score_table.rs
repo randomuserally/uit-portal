@@ -93,7 +93,7 @@ impl ScoreTablePage {
             let result = match receiver {
                 Ok(receiver) => match receiver.await {
                     Ok(result) => result,
-                    Err(_) => Err(anyhow!("score-table network worker stopped unexpectedly")),
+                    Err(_) => Err(anyhow!("Không thể kết nối với máy chủ")),
                 },
                 Err(error) => Err(error),
             };
@@ -222,27 +222,6 @@ impl Render for ScoreTablePage {
                     .items_start()
                     .justify_between()
                     .gap(px(12.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .child(
-                                div()
-                                    .text_size(px(22.0))
-                                    .font_weight(gpui::FontWeight::BOLD)
-                                    .text_color(rgb(0xffffff))
-                                    .child("Bảng điểm"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(MUTED))
-                                    .child("Xem điểm học tập theo học kỳ và đối chiếu với Chương trình đào tạo."),
-                            ),
-                    )
                     .child(
                         div()
                             .id("score-table-refresh")

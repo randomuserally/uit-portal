@@ -115,21 +115,21 @@ pub async fn fetch_timetable(
         .header(COOKIE, cookies)
         .send()
         .await
-        .context("could not request the UIT timetable API")?;
+        .context("Không thể kết nối với máy chủ!")?;
 
     if response.status().is_redirection() {
         bail!(
-            "UIT portal redirected the timetable API request; the saved session may have expired"
+            "Không thể kết nối với UIT portal; phiên đăng nhập có thể đã hết hạn. Vui lòng đăng nhập lại và thử lại."
         );
     }
     if !response.status().is_success() {
-        bail!("UIT timetable API returned HTTP {}", response.status());
+        bail!("Không thể kết nối với máy chủ! {}", response.status());
     }
 
     let body = response
         .text()
         .await
-        .context("could not read the UIT timetable API response")?;
+        .context("Không thể đọc phản hồi từ máy chủ!")?;
     parse_timetable_json(&body)
 }
 
@@ -142,7 +142,7 @@ pub async fn fetch_registered_courses(
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
-        .context("could not create the portal course-list client")?;
+        .context("Không thể tạo list các môn học!")?;
     let url = api_url(REGISTRATION_URL, semester, academic_year, None)?;
     let response = client
         .get(url)
@@ -152,16 +152,18 @@ pub async fn fetch_registered_courses(
         .context("could not request registered courses from the UIT portal")?;
 
     if response.status().is_redirection() {
-        bail!("UIT portal redirected the course-list request; the saved session may have expired");
+        bail!(
+            "Không thể kết nối với UIT portal; phiên đăng nhập có thể đã hết hạn. Vui lòng đăng nhập lại và thử lại."
+        );
     }
     if !response.status().is_success() {
-        bail!("UIT course-list API returned HTTP {}", response.status());
+        bail!("Không thể kết nối với máy chủ! {}", response.status());
     }
 
     let body = response
         .text()
         .await
-        .context("could not read the UIT course-list API response")?;
+        .context("Không thể đọc phản hồi từ máy chủ!")?;
     parse_registration_json(&body)
 }
 
@@ -175,7 +177,7 @@ fn api_url(
     academic_year: i32,
     start_date: Option<NaiveDate>,
 ) -> Result<Url> {
-    let mut url = Url::parse(endpoint).context("invalid UIT timetable API URL")?;
+    let mut url = Url::parse(endpoint).context("Lỗi URL!")?;
     url.query_pairs_mut()
         .append_pair("hocKy", &semester.to_string())
         .append_pair("namHoc", &academic_year.to_string())
@@ -189,17 +191,17 @@ fn api_url(
 
 pub fn parse_timetable_json(json: &str) -> Result<Timetable> {
     let response: ApiTimetable =
-        serde_json::from_str(json).context("UIT timetable API did not return valid JSON")?;
+        serde_json::from_str(json).context("Lỗi JSON từ API lịch trình!")?;
     let week_start = NaiveDate::parse_from_str(&response.start_of_week, "%Y-%m-%d")
-        .with_context(|| format!("invalid timetable startOfWeek: {}", response.start_of_week))?;
+        .with_context(|| format!("Lỗi ngày bắt đầu tuần: {}", response.start_of_week))?;
     let mut classes = Vec::with_capacity(response.lessons.len());
 
     for lesson in response.lessons {
         let date = NaiveDate::parse_from_str(&lesson.date, "%Y-%m-%d")
-            .with_context(|| format!("invalid timetable lesson date: {}", lesson.date))?;
+            .with_context(|| format!("Lỗi ngày tiết học: {}", lesson.date))?;
         if lesson.start_period == 0 || lesson.end_period < lesson.start_period {
             bail!(
-                "invalid period range for timetable class {}",
+                "Lỗi khoảng thời gian tiết học cho lớp {}",
                 lesson.class_code
             );
         }
@@ -247,7 +249,7 @@ pub fn parse_timetable_json(json: &str) -> Result<Timetable> {
 
 pub fn parse_registration_json(json: &str) -> Result<Vec<RegisteredCourse>> {
     let response: ApiRegistrationList =
-        serde_json::from_str(json).context("UIT course-list API did not return valid JSON")?;
+        serde_json::from_str(json).context("Lỗi JSON từ API đăng ký môn học!")?;
     Ok(response
         .rows
         .into_iter()

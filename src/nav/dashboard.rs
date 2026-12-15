@@ -123,7 +123,7 @@ fn card_header(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
         )
 }
 
-fn header_card(
+pub(crate) fn header_card(
     narrow: bool,
     student_name: &str,
     student_id: &str,

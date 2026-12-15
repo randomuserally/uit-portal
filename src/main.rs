@@ -5,6 +5,7 @@ mod components;
 mod nav;
 mod sidebar;
 mod tabs;
+mod user_settings;
 
 use crate::sidebar::SidebarApp;
 use anyhow::anyhow;
