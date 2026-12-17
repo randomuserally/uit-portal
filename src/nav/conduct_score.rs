@@ -1,10 +1,15 @@
+use std::collections::HashSet;
 use std::{cell::RefCell, rc::Rc, time::Instant};
 
 use anyhow::anyhow;
-use gpui::{Context, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb, svg};
+use gpui::{
+    Context, IntoElement, Render, SharedString, Window, div, prelude::*, px, rgb, rgba, svg,
+};
 use lucide_static_svg::Icon;
 
 use crate::api::{auth, conduct_score as conduct_score_api};
+use crate::pin_menu::pinnable;
+use crate::ui_config::PortalWidgetType;
 
 const PANEL: u32 = 0x0f1420;
 const BORDER: u32 = 0x1e293b;
@@ -27,6 +32,7 @@ pub struct ConductScorePage {
     error: Option<String>,
     request_id: u64,
     section_states: Rc<RefCell<Vec<SectionVisibilityState>>>,
+    collapsed_sections: HashSet<usize>,
     last_anim_frame: Option<Instant>,
 }
 
@@ -38,12 +44,27 @@ impl ConductScorePage {
             error: None,
             request_id: 0,
             section_states: Rc::new(RefCell::new(Vec::new())),
+            collapsed_sections: HashSet::new(),
             last_anim_frame: None,
         }
     }
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub fn report(&self) -> Option<&conduct_score_api::ConductScore> {
+        self.report.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    pub fn load_if_empty(&mut self, cx: &mut Context<Self>) {
+        if self.report.is_none() && !self.loading {
+            self.load(cx);
+        }
     }
 
     pub fn load(&mut self, cx: &mut Context<Self>) {
@@ -76,6 +97,7 @@ impl ConductScorePage {
                         let count = count_tracked_sections(&report);
                         *this.section_states.borrow_mut() =
                             vec![SectionVisibilityState::default(); count];
+                        this.collapsed_sections.clear();
                         this.last_anim_frame = None;
                         this.report = Some(report);
                         this.error = None;
@@ -94,6 +116,7 @@ impl ConductScorePage {
         self.loading = false;
         self.error = None;
         self.section_states.borrow_mut().clear();
+        self.collapsed_sections.clear();
         self.last_anim_frame = None;
         cx.notify();
     }
@@ -151,6 +174,7 @@ impl Render for ConductScorePage {
         let report = self.report.clone();
         let error = self.error.clone();
         let section_states = self.section_states.clone();
+        let collapsed_sections = self.collapsed_sections.clone();
 
         div()
             .id("conduct-score-page")
@@ -167,57 +191,60 @@ impl Render for ConductScorePage {
                     .flex()
                     .gap(px(12.0))
                     .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.0))
-                            .p(px(18.0))
-                            .bg(rgb(PANEL))
-                            .border_1()
-                            .border_color(rgb(BORDER))
-                            .rounded(px(8.0))
-                            .child(
-                                div()
-                                    .min_w(px(0.0))
-                                    .flex_1()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(4.0))
-                                    .child(
-                                        div()
-                                            .text_size(px(20.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .child("Tổng điểm"),
-                                    )
-                                    .child(
-                                        div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
-                                            report
-                                                .as_ref()
-                                                .map(|report| report.board_name.clone())
-                                                .unwrap_or_else(|| {
-                                                    "Bảng điểm rèn luyện sinh viên".to_owned()
-                                                }),
+                        div().flex_1().min_w(px(0.0)).child(pinnable(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .gap(px(12.0))
+                                .p(px(18.0))
+                                .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                                .border_1()
+                                .border_color(rgb(BORDER))
+                                .rounded(px(8.0))
+                                .child(
+                                    div()
+                                        .min_w(px(0.0))
+                                        .flex_1()
+                                        .flex()
+                                        .flex_col()
+                                        .gap(px(4.0))
+                                        .child(
+                                            div()
+                                                .text_size(px(20.0))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .child("Tổng điểm"),
+                                        )
+                                        .child(
+                                            div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
+                                                report
+                                                    .as_ref()
+                                                    .map(|report| report.board_name.clone())
+                                                    .unwrap_or_else(|| {
+                                                        "Bảng điểm rèn luyện sinh viên".to_owned()
+                                                    }),
+                                            ),
                                         ),
-                                    ),
-                            )
-                            .when_some(
-                                report
-                                    .as_ref()
-                                    .and_then(|report| report.total_score.clone()),
-                                |this, score| {
-                                    this.child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(27.0))
-                                            .font_weight(gpui::FontWeight::BOLD)
-                                            .text_color(rgb(0x38bdf8))
-                                            .child(score),
-                                    )
-                                },
-                            ),
+                                )
+                                .when_some(
+                                    report
+                                        .as_ref()
+                                        .and_then(|report| report.total_score.clone()),
+                                    |this, score| {
+                                        this.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_size(px(27.0))
+                                                .font_weight(gpui::FontWeight::BOLD)
+                                                .text_color(rgb(0x38bdf8))
+                                                .child(score),
+                                        )
+                                    },
+                                ),
+                            PortalWidgetType::ConductScore,
+                            "Điểm rèn luyện chi tiết",
+                        )),
                     )
                     .child(
                         div()
@@ -227,7 +254,7 @@ impl Render for ConductScorePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(PANEL))
+                            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                             .border_1()
                             .border_color(rgb(BORDER))
                             .rounded(px(8.0))
@@ -267,15 +294,21 @@ impl Render for ConductScorePage {
             .when_some(report, |this, report| {
                 let states_snapshot = section_states.borrow().clone();
                 let mut next_index = 0usize;
+                let mut next_collapse_key = 0usize;
                 let mut rendered_sections = Vec::with_capacity(report.sections.len());
                 for section in &report.sections {
                     let base_index = next_index;
                     next_index += section.children.len();
+                    let collapse_key = next_collapse_key;
+                    next_collapse_key += count_section_nodes(section);
                     rendered_sections.push(render_top_section(
                         section,
                         base_index,
+                        collapse_key,
                         &states_snapshot,
                         section_states.clone(),
+                        &collapsed_sections,
+                        cx,
                     ));
                 }
                 this.children(rendered_sections)
@@ -289,6 +322,14 @@ fn count_tracked_sections(report: &conduct_score_api::ConductScore) -> usize {
         .iter()
         .map(|section| section.children.len())
         .sum()
+}
+
+fn count_section_nodes(section: &conduct_score_api::ScoreSection) -> usize {
+    1 + section
+        .children
+        .iter()
+        .map(count_section_nodes)
+        .sum::<usize>()
 }
 
 fn estimate_section_height(section: &conduct_score_api::ScoreSection) -> f32 {
@@ -305,7 +346,7 @@ fn message_card(message: &'static str) -> impl IntoElement {
     div()
         .w_full()
         .p(px(18.0))
-        .bg(rgb(PANEL))
+        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(8.0))
@@ -317,9 +358,13 @@ fn message_card(message: &'static str) -> impl IntoElement {
 fn render_top_section(
     section: &conduct_score_api::ScoreSection,
     base_index: usize,
+    collapse_key: usize,
     states_snapshot: &[SectionVisibilityState],
     section_states: Rc<RefCell<Vec<SectionVisibilityState>>>,
+    collapsed_sections: &HashSet<usize>,
+    cx: &mut Context<ConductScorePage>,
 ) -> gpui::AnyElement {
+    let collapsed = collapsed_sections.contains(&collapse_key);
     let activities = if section.activities.is_empty() && section.children.is_empty() {
         Some(message_card("Hiện tại chưa có dữ liệu.").into_any_element())
     } else if section.activities.is_empty() {
@@ -340,65 +385,85 @@ fn render_top_section(
         .flex_col()
         .gap(px(10.0))
         .p(px(14.0))
-        .bg(rgb(PANEL))
+        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(8.0))
-        .child(section_header(section))
-        .when_some(activities, |this, activities| this.child(activities))
+        .child(section_header(section, collapse_key, collapsed, cx))
+        .when(!collapsed, |this| {
+            this.when_some(activities, |this, activities| this.child(activities))
+        })
         .when(child_count > 0, |this| {
-            this.child(
-                div()
-                    .w_full()
-                    .min_w(px(0.0))
-                    .flex()
-                    .flex_col()
-                    .gap(px(10.0))
-                    .on_children_prepainted(move |bounds, window, _cx| {
-                        let viewport_height = f32::from(window.viewport_size().height);
-                        let mut states = section_states.borrow_mut();
-                        let mut needs_frame = false;
+            this.when(!collapsed, |this| {
+                this.child(
+                    div()
+                        .w_full()
+                        .min_w(px(0.0))
+                        .flex()
+                        .flex_col()
+                        .gap(px(10.0))
+                        .on_children_prepainted(move |bounds, window, _cx| {
+                            let viewport_height = f32::from(window.viewport_size().height);
+                            let mut states = section_states.borrow_mut();
+                            let mut needs_frame = false;
 
-                        for (offset, bound) in bounds.iter().take(child_count).enumerate() {
-                            let Some(state) = states.get_mut(base_index + offset) else {
-                                continue;
-                            };
-                            let top = f32::from(bound.origin.y);
-                            let bottom = f32::from(bound.bottom());
-                            let height = f32::from(bound.size.height);
+                            for (offset, bound) in bounds.iter().take(child_count).enumerate() {
+                                let Some(state) = states.get_mut(base_index + offset) else {
+                                    continue;
+                                };
+                                let top = f32::from(bound.origin.y);
+                                let bottom = f32::from(bound.bottom());
+                                let height = f32::from(bound.size.height);
 
-                            let in_viewport = bottom >= -VIEWPORT_OVERSCAN_PX
-                                && top <= viewport_height + VIEWPORT_OVERSCAN_PX;
+                                let in_viewport = bottom >= -VIEWPORT_OVERSCAN_PX
+                                    && top <= viewport_height + VIEWPORT_OVERSCAN_PX;
 
-                            if state.in_viewport != in_viewport {
-                                state.in_viewport = in_viewport;
-                                state.target_opacity = if in_viewport { 1.0 } else { 0.0 };
-                                needs_frame = true;
+                                if state.in_viewport != in_viewport {
+                                    state.in_viewport = in_viewport;
+                                    state.target_opacity = if in_viewport { 1.0 } else { 0.0 };
+                                    needs_frame = true;
+                                }
+
+                                if (state.opacity > 0.01 || in_viewport) && height > 1.0 {
+                                    state.measured_height = Some(height);
+                                }
                             }
 
-                            if (state.opacity > 0.01 || in_viewport) && height > 1.0 {
-                                state.measured_height = Some(height);
+                            if needs_frame {
+                                window.request_animation_frame();
                             }
-                        }
-
-                        if needs_frame {
-                            window.request_animation_frame();
-                        }
-                    })
-                    .children(section.children.iter().enumerate().map(|(offset, child)| {
-                        let idx = base_index + offset;
-                        let state = states_snapshot.get(idx).cloned().unwrap_or_default();
-                        render_lazy_subsection(idx, child, &state)
-                    })),
-            )
+                        })
+                        .children(section.children.iter().enumerate().map(|(offset, child)| {
+                            let idx = base_index + offset;
+                            let state = states_snapshot.get(idx).cloned().unwrap_or_default();
+                            let child_collapse_key = collapse_key
+                                + 1
+                                + section.children[..offset]
+                                    .iter()
+                                    .map(count_section_nodes)
+                                    .sum::<usize>();
+                            render_lazy_subsection(
+                                idx,
+                                child_collapse_key,
+                                child,
+                                &state,
+                                collapsed_sections,
+                                cx,
+                            )
+                        })),
+                )
+            })
         })
         .into_any_element()
 }
 
 fn render_lazy_subsection(
     section_key: usize,
+    collapse_key: usize,
     section: &conduct_score_api::ScoreSection,
     state: &SectionVisibilityState,
+    collapsed_sections: &HashSet<usize>,
+    cx: &mut Context<ConductScorePage>,
 ) -> gpui::AnyElement {
     let should_mount = state.in_viewport || state.opacity > 0.01;
     if !should_mount {
@@ -409,7 +474,7 @@ fn render_lazy_subsection(
             .w_full()
             .min_w(px(0.0))
             .h(px(placeholder_height))
-            .bg(rgb(PANEL))
+            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
             .border_1()
             .border_color(rgb(BORDER))
             .rounded(px(8.0))
@@ -424,6 +489,7 @@ fn render_lazy_subsection(
     } else {
         Some(render_activities(section_key, &section.activities))
     };
+    let collapsed = collapsed_sections.contains(&collapse_key);
 
     div()
         .w_full()
@@ -432,37 +498,64 @@ fn render_lazy_subsection(
         .flex_col()
         .gap(px(10.0))
         .p(px(14.0))
-        .bg(rgb(PANEL))
+        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(8.0))
         .opacity(state.opacity)
-        .child(section_header(section))
-        .when_some(activities, |this, activities| this.child(activities))
-        .when(!section.children.is_empty(), |this| {
-            this.children(section.children.iter().enumerate().map(|(offset, child)| {
-                render_lazy_subsection(
-                    section_key * 100 + offset + 1,
-                    child,
-                    &SectionVisibilityState {
-                        in_viewport: true,
-                        opacity: 1.0,
-                        target_opacity: 1.0,
-                        measured_height: None,
-                    },
-                )
-            }))
+        .child(section_header(section, collapse_key, collapsed, cx))
+        .when(!collapsed, |this| {
+            this.when_some(activities, |this, activities| this.child(activities))
+                .when(!section.children.is_empty(), |this| {
+                    this.children(section.children.iter().enumerate().map(|(offset, child)| {
+                        let child_collapse_key = collapse_key
+                            + 1
+                            + section.children[..offset]
+                                .iter()
+                                .map(count_section_nodes)
+                                .sum::<usize>();
+                        render_lazy_subsection(
+                            section_key * 100 + offset + 1,
+                            child_collapse_key,
+                            child,
+                            &SectionVisibilityState {
+                                in_viewport: true,
+                                opacity: 1.0,
+                                target_opacity: 1.0,
+                                measured_height: None,
+                            },
+                            collapsed_sections,
+                            cx,
+                        )
+                    }))
+                })
         })
         .into_any_element()
 }
 
-fn section_header(section: &conduct_score_api::ScoreSection) -> impl IntoElement {
+fn section_header(
+    section: &conduct_score_api::ScoreSection,
+    collapse_key: usize,
+    collapsed: bool,
+    cx: &mut Context<ConductScorePage>,
+) -> impl IntoElement {
     div()
+        .id(SharedString::from(format!(
+            "conduct-score-section-{collapse_key}"
+        )))
         .w_full()
         .flex()
-        .items_start()
+        .items_center()
         .justify_between()
         .gap(px(10.0))
+        .cursor_pointer()
+        .hover(|style| style.bg(rgba(0x1e293b44)))
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if !this.collapsed_sections.insert(collapse_key) {
+                this.collapsed_sections.remove(&collapse_key);
+            }
+            cx.notify();
+        }))
         .child(
             div()
                 .min_w(px(0.0))
@@ -470,6 +563,20 @@ fn section_header(section: &conduct_score_api::ScoreSection) -> impl IntoElement
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .child(section.title.clone()),
+        )
+        .child(
+            svg()
+                .path(format!(
+                    "lucide-icons/{}-idle.svg",
+                    if collapsed {
+                        Icon::ChevronRight.name()
+                    } else {
+                        Icon::ChevronDown.name()
+                    }
+                ))
+                .w(px(16.0))
+                .h(px(16.0))
+                .text_color(rgb(MUTED)),
         )
         .when_some(section.total.clone(), |this, total| {
             this.child(
@@ -585,6 +692,9 @@ fn render_activities(
                         .border_color(rgb(BORDER))
                         .text_size(px(10.0))
                         .text_color(rgb(0xd4e1e8))
+                        .when(activity.participated == Some(true), |this| {
+                            this.bg(rgba(0x065f4633))
+                        })
                         .child(
                             div()
                                 .flex_1()
@@ -606,6 +716,10 @@ fn render_activities(
                                 .flex_shrink_0()
                                 .p(px(8.0))
                                 .text_center()
+                                .when(activity.participated == Some(true), |this| {
+                                    this.text_color(rgb(0x86efac))
+                                        .font_weight(gpui::FontWeight::BOLD)
+                                })
                                 .child(participated),
                         )
                         .child(

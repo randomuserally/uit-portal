@@ -19,6 +19,7 @@ pub fn load() -> Result<UserSettings> {
     load_from(&settings_path()?)
 }
 
+#[allow(dead_code)]
 pub fn save(settings: &UserSettings) -> Result<()> {
     save_to(&settings_path()?, settings)
 }

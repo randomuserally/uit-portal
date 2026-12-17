@@ -13,6 +13,8 @@ use crate::api::{
     auth,
     profile::{ProfileScanItem, StudentProfile},
 };
+use crate::pin_menu::pinnable;
+use crate::ui_config::PortalWidgetType;
 
 const CARD_BG: u32 = 0x0f1420;
 const CARD_BORDER: u32 = 0x1e293b;
@@ -110,6 +112,10 @@ impl ProfilePage {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub fn profile(&self) -> Option<&StudentProfile> {
+        self.profile.as_ref()
     }
 
     pub fn load_if_idle(&mut self, cx: &mut Context<Self>) {
@@ -518,7 +524,11 @@ impl Render for ProfilePage {
             .font_family("Be Vietnam Pro")
             .text_color(rgb(0xffffff));
 
-        root = root.child(self.render_top_bar(cx));
+        root = root.child(pinnable(
+            self.render_top_bar(cx),
+            PortalWidgetType::StudentHeader,
+            "Thẻ sinh viên",
+        ));
 
         root = root.child(
             div()
@@ -620,7 +630,7 @@ impl ProfilePage {
                     .items_center()
                     .gap(px(4.0))
                     .p(px(4.0))
-                    .bg(rgb(CARD_BG))
+                    .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
                     .border_1()
                     .border_color(rgb(CARD_BORDER))
                     .rounded(px(10.0))
@@ -660,7 +670,7 @@ impl ProfilePage {
                         .px(px(10.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
-                        .bg(rgb(CARD_BG))
+                        .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
                         .border_1()
                         .border_color(rgb(CARD_BORDER))
                         .text_size(px(12.0))
@@ -1848,7 +1858,7 @@ fn section_card(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
     div()
         .w_full()
         .p(px(20.0))
-        .bg(rgb(CARD_BG))
+        .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
         .border_1()
         .border_color(rgb(CARD_BORDER))
         .rounded(px(12.0))

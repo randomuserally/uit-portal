@@ -2,9 +2,16 @@
 
 mod api;
 mod components;
+mod custom_dashboard;
 mod nav;
+mod pin_menu;
+mod portal_widgets;
+mod settings_view;
 mod sidebar;
 mod tabs;
+mod template_engine;
+mod ui_assets;
+mod ui_config;
 mod user_settings;
 
 use crate::sidebar::SidebarApp;
@@ -36,9 +43,10 @@ impl AssetSource for Assets {
                 .iter()
                 .find(|icon| icon.name() == icon_name)
                 .ok_or_else(|| anyhow!("could not find Lucide icon \"{}\"", icon_name))?;
-            let color = match color_state {
-                "active" => "#ffffff",
-                "idle" => "#e4f0f4",
+            let svg = match color_state {
+                "active" => icon.svg_str().replace("currentColor", "#ffffff"),
+                "idle" => icon.svg_str().replace("currentColor", "#e4f0f4"),
+                "themed" => icon.svg_str().to_owned(),
                 _ => {
                     return Err(anyhow!(
                         "invalid Lucide icon color state \"{}\"",
@@ -46,7 +54,6 @@ impl AssetSource for Assets {
                     ));
                 }
             };
-            let svg = icon.svg_str().replace("currentColor", color);
             return Ok(Some(Cow::Owned(svg.into_bytes())));
         }
 
@@ -63,6 +70,13 @@ impl AssetSource for Assets {
 }
 
 fn main() {
+    if std::env::args().any(|arg| arg == "--reset-ui") {
+        match ui_config::reset_to_default() {
+            Ok(_) => eprintln!("UIT-P Client: UI configuration reset to default (--reset-ui)."),
+            Err(error) => eprintln!("UIT-P Client: failed to reset UI configuration: {error:#}"),
+        }
+    }
+
     Application::new().with_assets(Assets).run(|cx: &mut App| {
         // Load fonts from the embedded Assets struct
         let font_paths = [

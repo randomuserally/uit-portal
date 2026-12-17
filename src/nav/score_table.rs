@@ -14,6 +14,8 @@ use crate::api::{
         ProgramSemester, ScoreTableResponse, SemesterGroup, SemesterSubject,
     },
 };
+use crate::pin_menu::pinnable;
+use crate::ui_config::PortalWidgetType;
 
 const PANEL: u32 = 0x0f1420;
 const BORDER: u32 = 0x1e293b;
@@ -69,6 +71,14 @@ impl ScoreTablePage {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub fn report(&self) -> Option<&ScoreTableResponse> {
+        self.report.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
     }
 
     pub fn load(&mut self, cx: &mut Context<Self>) {
@@ -231,7 +241,7 @@ impl Render for ScoreTablePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(PANEL))
+                            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                             .border_1()
                             .border_color(rgb(BORDER))
                             .rounded(px(8.0))
@@ -296,21 +306,36 @@ impl Render for ScoreTablePage {
                 let states_snapshot = section_states.borrow().clone();
                 let program_line_states_snapshot = program_line_states.borrow().clone();
                 let content = match active_tab {
-                    ScoreTab::Summary => render_summary_tab(&report),
-                    ScoreTab::BySemester => render_by_semester_tab(
-                        narrow,
-                        &report,
-                        &states_snapshot,
-                        section_states.clone(),
-                    ),
-                    ScoreTab::ByCtdt => render_by_ctdt_tab(
-                        narrow,
-                        &report,
-                        &states_snapshot,
-                        section_states.clone(),
-                        &program_line_states_snapshot,
-                        program_line_states.clone(),
-                    ),
+                    ScoreTab::Summary => pinnable(
+                        render_summary_tab(&report),
+                        PortalWidgetType::ScoreTable,
+                        "Bảng điểm / GPA",
+                    )
+                    .into_any_element(),
+                    ScoreTab::BySemester => pinnable(
+                        render_by_semester_tab(
+                            narrow,
+                            &report,
+                            &states_snapshot,
+                            section_states.clone(),
+                        ),
+                        PortalWidgetType::ScoreTable,
+                        "Bảng điểm / GPA",
+                    )
+                    .into_any_element(),
+                    ScoreTab::ByCtdt => pinnable(
+                        render_by_ctdt_tab(
+                            narrow,
+                            &report,
+                            &states_snapshot,
+                            section_states.clone(),
+                            &program_line_states_snapshot,
+                            program_line_states.clone(),
+                        ),
+                        PortalWidgetType::CtdtProgress,
+                        "Tiến độ CTĐT",
+                    )
+                    .into_any_element(),
                 };
                 this.child(content)
             })
@@ -366,7 +391,7 @@ fn tab_button(
             gpui::FontWeight::MEDIUM
         })
         .when(active, |this| {
-            this.bg(rgb(PANEL))
+            this.bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                 .text_color(rgb(0xffffff))
                 .border_1()
                 .border_color(rgb(BORDER))
@@ -389,7 +414,7 @@ fn card_shell() -> gpui::Div {
     div()
         .w_full()
         .min_w(px(0.0))
-        .bg(rgb(PANEL))
+        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
         .border_1()
         .border_color(rgb(BORDER))
         .rounded(px(10.0))

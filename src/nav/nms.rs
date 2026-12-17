@@ -3,11 +3,13 @@ use std::time::Duration;
 use anyhow::anyhow;
 use gpui::{
     Context, IntoElement, MouseButton, Render, SharedString, Window, div, prelude::*, px, relative,
-    rgb, svg,
+    rgb, rgba, svg,
 };
 use lucide_static_svg::Icon;
 
 use crate::api::{auth, nms as nms_api};
+use crate::pin_menu::pinnable;
+use crate::ui_config::{PortalWidgetType, surface_rgba};
 
 const PANEL: u32 = 0x0f1420;
 const BORDER: u32 = 0x1e293b;
@@ -37,6 +39,54 @@ impl NmsPage {
 
     pub fn is_loading(&self) -> bool {
         self.loading
+    }
+
+    pub fn snapshot(&self) -> Option<&nms_api::Snapshot> {
+        self.snapshot.as_ref()
+    }
+
+    pub fn error(&self) -> Option<&str> {
+        self.error.as_deref()
+    }
+
+    /// Fetches an NMS snapshot once on demand (e.g. for custom dashboard widgets) even when the
+    /// Bandwidth tab itself is not active.
+    pub fn load_once(&mut self, cx: &mut Context<Self>) {
+        if self.loading {
+            return;
+        }
+        self.loading = true;
+        self.error = None;
+        self.request_id = self.request_id.wrapping_add(1);
+        let request_id = self.request_id;
+        cx.notify();
+
+        let receiver = auth::run_on_tokio(nms_api::fetch_snapshot());
+        cx.spawn(async move |this, cx| {
+            let result = match receiver {
+                Ok(receiver) => match receiver.await {
+                    Ok(result) => result,
+                    Err(_) => Err(anyhow!("NMS network worker stopped unexpectedly")),
+                },
+                Err(error) => Err(error),
+            };
+
+            let _ = this.update(cx, |this, cx| {
+                if this.request_id != request_id {
+                    return;
+                }
+                this.loading = false;
+                match result {
+                    Ok(snapshot) => {
+                        this.snapshot = Some(snapshot);
+                        this.error = None;
+                    }
+                    Err(error) => this.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn set_active(&mut self, active: bool, cx: &mut Context<Self>) {
@@ -198,17 +248,33 @@ impl Render for NmsPage {
                             div()
                                 .min_w(px(0.0))
                                 .when(!narrow, |this| this.flex_1())
-                                .child(render_daily_quota(&snapshot.quota)),
+                                .child(pinnable(
+                                    render_daily_quota(&snapshot.quota, true),
+                                    PortalWidgetType::BandwidthDaily,
+                                    "Băng thông hôm nay (NMS)",
+                                )),
                         )
                         .child(
                             div()
                                 .min_w(px(0.0))
                                 .when(!narrow, |this| this.flex_1())
-                                .child(render_month_quota(&snapshot.quota)),
+                                .child(pinnable(
+                                    render_month_quota(&snapshot.quota, true),
+                                    PortalWidgetType::Bandwidth,
+                                    "Băng thông tháng (NMS)",
+                                )),
                         ),
                 )
-                .child(render_usage_stats(&snapshot.quota))
-                .child(render_sessions(&snapshot.sessions))
+                .child(pinnable(
+                    render_usage_stats(&snapshot.quota, true),
+                    PortalWidgetType::BandwidthStats,
+                    "Thống kê băng thông (NMS)",
+                ))
+                .child(pinnable(
+                    render_sessions(&snapshot.sessions, true),
+                    PortalWidgetType::BandwidthSessions,
+                    "Phiên kết nối mạng (NMS)",
+                ))
             })
             .when(
                 !loading && self.snapshot.is_none() && self.error.is_none(),
@@ -234,22 +300,21 @@ fn message_card(message: &'static str) -> impl IntoElement {
         .child(message)
 }
 
-fn card() -> gpui::Div {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .flex()
-        .flex_col()
-        .gap(px(12.0))
-        .p(px(18.0))
-        .bg(rgb(PANEL))
-        .border_1()
-        .border_color(rgb(BORDER))
-        .rounded(px(10.0))
+fn card_opt(framed: bool) -> gpui::Div {
+    let base = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(12.0));
+    if framed {
+        base.p(px(18.0))
+            .bg(rgba(surface_rgba(PANEL)))
+            .border_1()
+            .border_color(rgb(BORDER))
+            .rounded(px(10.0))
+    } else {
+        base
+    }
 }
 
 // fn render_identity(quota: &nms_api::Quota) -> impl IntoElement {
-//     card()
+//     card_opt(framed)
 //         .child(
 //             div()
 //                 .text_size(px(12.0))
@@ -294,7 +359,7 @@ fn card() -> gpui::Div {
 //         )
 // }
 
-fn render_daily_quota(quota: &nms_api::Quota) -> impl IntoElement {
+pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl IntoElement {
     let daily = quota.daily.clone().unwrap_or_default();
     let percent = if daily.quota_gb > 0.0 {
         (daily.used_gb / daily.quota_gb * 100.0).clamp(0.0, 100.0)
@@ -335,7 +400,7 @@ fn render_daily_quota(quota: &nms_api::Quota) -> impl IntoElement {
         )
     };
 
-    card()
+    card_opt(framed)
         .child(
             div()
                 .flex()
@@ -432,7 +497,7 @@ fn render_daily_quota(quota: &nms_api::Quota) -> impl IntoElement {
         )
 }
 
-fn render_month_quota(quota: &nms_api::Quota) -> impl IntoElement {
+pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl IntoElement {
     let percent = quota.percent_used.clamp(0.0, 100.0);
     let status_color = if quota.is_exceeded {
         0xf87171
@@ -450,7 +515,7 @@ fn render_month_quota(quota: &nms_api::Quota) -> impl IntoElement {
         format!("Còn {:.2} GB", quota.remaining_gb.max(0.0))
     };
 
-    card()
+    card_opt(framed)
         .child(
             div()
                 .flex()
@@ -548,7 +613,7 @@ fn render_month_quota(quota: &nms_api::Quota) -> impl IntoElement {
         )
 }
 
-fn render_usage_stats(quota: &nms_api::Quota) -> impl IntoElement {
+pub(crate) fn render_usage_stats(quota: &nms_api::Quota, framed: bool) -> impl IntoElement {
     let stats = quota.usage_stats.clone().unwrap_or_default();
     let max_value = stats.days.iter().map(|day| day.gb).fold(0.01_f64, f64::max);
     let chart_days = stats.days.iter().enumerate().map(|(index, day)| {
@@ -584,7 +649,7 @@ fn render_usage_stats(quota: &nms_api::Quota) -> impl IntoElement {
             .into_any_element()
     });
 
-    card()
+    card_opt(framed)
         .child(
             div()
                 .flex()
@@ -672,7 +737,10 @@ fn stat_tile(label: &'static str, value: String) -> impl IntoElement {
         )
 }
 
-fn render_sessions(sessions: &[nms_api::NetworkSession]) -> impl IntoElement {
+pub(crate) fn render_sessions(
+    sessions: &[nms_api::NetworkSession],
+    framed: bool,
+) -> impl IntoElement {
     let rows = sessions.iter().map(|session| {
         let status_color = if session.is_active { 0x34d399 } else { MUTED };
         let status_label = if session.is_active {
@@ -744,7 +812,7 @@ fn render_sessions(sessions: &[nms_api::NetworkSession]) -> impl IntoElement {
             .into_any_element()
     });
 
-    card()
+    card_opt(framed)
         .child(
             div()
                 .flex()

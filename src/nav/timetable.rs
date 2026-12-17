@@ -1,11 +1,13 @@
 use chrono::{Datelike, Duration, Local, NaiveDate, NaiveTime, Timelike};
 use gpui::{
     Context, IntoElement, MouseButton, Render, ScrollHandle, SharedString, Window, div, prelude::*,
-    px, rgb,
+    px, rgb, rgba,
 };
 
 use crate::api::timetable::{ClassKind, ClassMeeting, RegisteredCourse, Timetable};
 use crate::api::{auth, timetable as timetable_api};
+use crate::pin_menu::pinnable;
+use crate::ui_config::PortalWidgetType;
 
 const PANEL: u32 = 0x0f1420;
 const BORDER: u32 = 0x1e293b;
@@ -373,7 +375,7 @@ impl TimetablePage {
                     .justify_between()
                     .px(px(12.0))
                     .py(px(8.0))
-                    .bg(rgb(PANEL))
+                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                     .border_1()
                     .border_color(rgb(BORDER))
                     .rounded(px(8.0))
@@ -446,7 +448,7 @@ impl TimetablePage {
                                 div()
                                     .w_full()
                                     .flex()
-                                    .bg(rgb(PANEL))
+                                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                                     .border_b_1()
                                     .border_color(rgb(BORDER))
                                     .child(
@@ -577,7 +579,7 @@ impl TimetablePage {
             .gap(px(10.0))
             .px(px(12.0))
             .py(px(10.0))
-            .bg(rgb(PANEL))
+            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
             .rounded(px(8.0))
             .text_size(px(11.0))
             .text_color(rgb(MUTED))
@@ -598,7 +600,7 @@ impl TimetablePage {
             .flex_col()
             .gap(px(12.0))
             .p(px(12.0))
-            .bg(rgb(PANEL))
+            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
             .border_1()
             .border_color(rgb(BORDER))
             .rounded(px(8.0))
@@ -767,8 +769,12 @@ impl Render for TimetablePage {
                     .iter()
                     .position(|&date| date == now.date_naive())
                     .map(|day| {
-                        today_lessons(day, &timetable.classes, &timetable.periods, now.time())
-                            .into_any_element()
+                        pinnable(
+                            today_lessons(day, &timetable.classes, &timetable.periods, now.time()),
+                            PortalWidgetType::TodayTimetable,
+                            "Thời khóa biểu hôm nay",
+                        )
+                        .into_any_element()
                     })
             })
         } else {
@@ -794,7 +800,7 @@ impl Render for TimetablePage {
                     .items_center()
                     .gap(px(20.0))
                     .p(px(12.0))
-                    .bg(rgb(PANEL))
+                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
                     .border_1()
                     .border_color(rgb(BORDER))
                     .rounded(px(8.0))
@@ -1289,7 +1295,7 @@ fn view_tab(
         .py(px(7.0))
         .rounded(px(6.0))
         .cursor_pointer()
-        .when(active, |this| this.bg(rgb(PANEL)))
+        .when(active, |this| this.bg(rgba(crate::ui_config::surface_rgba(PANEL))))
         .text_color(if active { rgb(0xf8fafc) } else { rgb(MUTED) })
         .text_size(px(11.0))
         .on_mouse_down(

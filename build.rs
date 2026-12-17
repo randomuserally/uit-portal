@@ -1,7 +1,8 @@
 fn main() {
-    if std::env::var("CARGO_CFG_TARGET_OS").unwrap() == "windows" {
+    #[cfg(target_os = "windows")]
+    {
         let mut res = winres::WindowsResource::new();
-        res.set_icon("assets/icon.ico"); // Path to your .ico file
+        res.set_icon("assets/icon.ico");
         res.compile().unwrap();
     }
 }

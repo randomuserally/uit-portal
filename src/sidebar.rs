@@ -1,19 +1,23 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::rc::Rc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use anyhow::anyhow;
 use chrono::{Local, Timelike};
 use gpui::{
-    Animation, AnimationExt, Bounds, BoxShadow, Context, Entity, IntoElement, MouseButton,
-    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, ScrollHandle, ScrollWheelEvent,
-    SharedString, Window, WindowControlArea, div, ease_in_out, point, prelude::*, px, rgb, rgba,
-    svg,
+    Animation, AnimationExt, Bounds, BoxShadow, Context, Entity, Image, IntoElement,
+    KeystrokeEvent, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels, Point, Render,
+    ScrollHandle, ScrollWheelEvent, SharedString, Window, WindowControlArea, div, ease_in_out, img,
+    point, prelude::*, px, rgb, rgba, svg,
 };
 
 use crate::api::{auth, maintenance};
 use crate::components::error_dialog::ErrorDialog;
+use crate::components::text_input::{TextInput, TextInputEvent};
+use crate::custom_dashboard::{self, ActiveCardInput, DashboardState};
 use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
@@ -21,8 +25,15 @@ use crate::nav::nms::NmsPage;
 use crate::nav::profile::ProfilePage;
 use crate::nav::score_table::ScoreTablePage;
 use crate::nav::timetable::TimetablePage;
+use crate::settings_view::{self, SettingsEditorState};
 use crate::tabs::{SECTIONS, Tab};
-use crate::user_settings::UserSettings;
+use crate::template_engine::PortalDataSnapshot;
+use crate::ui_assets::{
+    AssetImageCache, blur_intensity_to_bucket, decode_background_image, render_icon,
+};
+use crate::ui_config::{
+    IconSource, MediaObjectFit, PortalWidgetType, ThemeConfig, UiConfig, WidgetKind,
+};
 use lucide_static_svg::Icon;
 
 const SIDEBAR_WIDTH: f32 = 240.0;
@@ -39,7 +50,7 @@ const TAB_INDICATOR_SPRING_OMEGA: f32 = 22.0;
 const TAB_HOVER_OPACITY_OMEGA: f32 = 24.0;
 const TAB_HOVER_GAP_GRACE: Duration = Duration::from_millis(60);
 
-fn tab_icon(tab: Tab) -> Icon {
+pub(crate) fn tab_icon(tab: Tab) -> Icon {
     match tab {
         Tab::TrangChu => Icon::House,
         Tab::HoSoCaNhan => Icon::CircleUserRound,
@@ -283,24 +294,63 @@ impl TopLoadingBar {
     }
 }
 
+#[derive(Clone, Debug)]
+struct DraggedTab {
+    tab: Tab,
+    label: String,
+}
+
+struct DragTabPreview {
+    label: String,
+    accent: u32,
+    text_color: u32,
+    font_family: String,
+}
+
+impl Render for DragTabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(12.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(rgb(self.accent))
+            .text_color(rgb(self.text_color))
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .font_family(self.font_family.clone())
+            .shadow(vec![BoxShadow {
+                color: rgba(0x00000066).into(),
+                offset: point(px(0.0), px(4.0)),
+                blur_radius: px(12.0),
+                spread_radius: px(0.0),
+            }])
+            .child(self.label.clone())
+    }
+}
+
 pub struct SidebarApp {
-    login_page: Entity<LoginPage>,
-    timetable_page: Entity<TimetablePage>,
-    conduct_score_page: Entity<ConductScorePage>,
-    score_table_page: Entity<ScoreTablePage>,
-    nms_page: Entity<NmsPage>,
-    profile_page: Entity<ProfilePage>,
+    pub(crate) login_page: Entity<LoginPage>,
+    pub(crate) timetable_page: Entity<TimetablePage>,
+    pub(crate) conduct_score_page: Entity<ConductScorePage>,
+    pub(crate) score_table_page: Entity<ScoreTablePage>,
+    pub(crate) nms_page: Entity<NmsPage>,
+    pub(crate) profile_page: Entity<ProfilePage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
     auth_transition: AuthTransition,
     auth_transition_id: u64,
-    active_tab: Tab,
+    pub(crate) active_tab: Tab,
     displayed_tab: Tab,
-    customizable_enabled: bool,
+    pub(crate) ui_config: UiConfig,
+    pub(crate) asset_cache: AssetImageCache,
+    pub(crate) settings_editor: SettingsEditorState,
+    pub(crate) custom_dashboard: DashboardState,
+    bg_load_generation: u64,
+    active_bg_image: Option<Arc<Image>>,
     page_opacity: f32,
     page_transitioning: bool,
     current_time: String,
-    sidebar_open: bool,
+    pub(crate) sidebar_open: bool,
     sidebar_visible: bool,
     sidebar_animation_id: u64,
     sidebar_close_started_at: Option<Instant>,
@@ -329,11 +379,11 @@ pub struct SidebarApp {
 
 impl SidebarApp {
     pub fn new(cx: &mut Context<Self>) -> Self {
-        let (settings, settings_error) = match crate::user_settings::load() {
-            Ok(settings) => (settings, None),
+        let (ui_config, config_error) = match crate::ui_config::load() {
+            Ok(config) => (config, None),
             Err(error) => (
-                UserSettings::default(),
-                Some(format!("Could not load user settings: {error:#}")),
+                UiConfig::default(),
+                Some(format!("Could not load UI configuration: {error:#}")),
             ),
         };
         let login_page = cx.new(LoginPage::new);
@@ -343,7 +393,7 @@ impl SidebarApp {
         let nms_page = cx.new(NmsPage::new);
         let profile_page = cx.new(ProfilePage::new);
         let error_dialog = cx.new(ErrorDialog::new);
-        if let Some(error) = settings_error {
+        if let Some(error) = config_error {
             error_dialog.update(cx, |dialog, cx| dialog.report(error, cx));
         }
         cx.observe(&error_dialog, |_, _, cx| cx.notify()).detach();
@@ -450,7 +500,51 @@ impl SidebarApp {
         })
         .detach();
 
-        let app = Self {
+        let settings_text_input = cx.new(TextInput::new);
+        let dashboard_text_input = cx.new(TextInput::new);
+
+        cx.subscribe(
+            &settings_text_input,
+            |this, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed => {
+                    this.settings_editor.input_error = None;
+                    cx.notify();
+                }
+                TextInputEvent::Submit => {
+                    settings_view::commit_active_input(this, cx);
+                }
+                TextInputEvent::Cancel => {
+                    this.settings_editor.cancel_input();
+                    cx.notify();
+                }
+            },
+        )
+        .detach();
+
+        cx.subscribe(
+            &dashboard_text_input,
+            |this, _, event: &TextInputEvent, cx| match event {
+                TextInputEvent::Changed => {
+                    custom_dashboard::sync_live_template_buffer(this, cx);
+                }
+                TextInputEvent::Submit => {
+                    custom_dashboard::commit_active_card_input(this, cx);
+                }
+                TextInputEvent::Cancel => {
+                    if this.custom_dashboard.active_input
+                        == Some(ActiveCardInput::TemplateContent)
+                    {
+                        custom_dashboard::commit_active_card_input(this, cx);
+                    } else {
+                        this.custom_dashboard.clear_input();
+                        cx.notify();
+                    }
+                }
+            },
+        )
+        .detach();
+
+        let mut app = Self {
             current_time: Local::now().format("%H:%M").to_string(),
             login_page,
             timetable_page,
@@ -464,7 +558,12 @@ impl SidebarApp {
             auth_transition_id: 0,
             active_tab: Tab::default(),
             displayed_tab: Tab::default(),
-            customizable_enabled: settings.customizable_enabled,
+            ui_config,
+            asset_cache: AssetImageCache::default(),
+            settings_editor: SettingsEditorState::new(settings_text_input),
+            custom_dashboard: DashboardState::new(cx.focus_handle(), dashboard_text_input),
+            bg_load_generation: 0,
+            active_bg_image: None,
             page_opacity: 1.0,
             page_transitioning: false,
             sidebar_open: false,
@@ -515,6 +614,25 @@ impl SidebarApp {
         })
         .detach();
 
+        cx.observe_keystrokes(|this, event: &KeystrokeEvent, _, cx| {
+            if event.keystroke.key == "escape" && crate::pin_menu::active(cx).is_some() {
+                crate::pin_menu::clear(cx);
+                cx.notify();
+                return;
+            }
+            let mods = event.keystroke.modifiers;
+            if mods.control && mods.shift && event.keystroke.key.eq_ignore_ascii_case("r") {
+                this.reset_ui_to_default(cx);
+            }
+        })
+        .detach();
+
+        crate::pin_menu::init(cx.entity().downgrade(), app.ui_config.experimental_enabled, cx);
+        crate::ui_config::set_global_surface_opacity(
+            ThemeConfig::effective(&app.ui_config).surface_opacity,
+        );
+        app.ensure_background_image_loaded(cx);
+
         app
     }
 
@@ -536,7 +654,7 @@ impl SidebarApp {
             .child(content)
     }
 
-    fn close_sidebar(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn close_sidebar(&mut self, cx: &mut Context<Self>) {
         if !self.sidebar_open {
             return;
         }
@@ -605,10 +723,43 @@ impl SidebarApp {
         login: bool,
         compact: bool,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement {
+    ) -> impl IntoElement + use<> {
         let is_macos = cfg!(target_os = "macos");
-        let title_color = rgb(0xe4f0f4);
-        let icon_color = rgb(0xb7d4df);
+        let theme = ThemeConfig::effective(&self.ui_config);
+        let customized = self.ui_config.experimental_enabled && !login;
+        let has_bg = customized && self.active_bg_image.is_some();
+        let title_bg_hex = if customized {
+            theme.titlebar_background()
+        } else {
+            crate::ui_config::HexColor::new(0x101a2a)
+        };
+        let border_hex = if customized {
+            theme.border_color.as_u32()
+        } else {
+            0x0d3d52
+        };
+        let title_color = rgb(if customized {
+            theme.text_primary.as_u32()
+        } else {
+            0xe4f0f4
+        });
+        let icon_color = rgb(if customized {
+            theme.text_secondary.as_u32()
+        } else {
+            0xb7d4df
+        });
+        let font_family = if customized {
+            theme.font_family.clone()
+        } else {
+            "Be Vietnam Pro".to_owned()
+        };
+        let title_text = if login {
+            "UIT-P Client".to_owned()
+        } else if customized {
+            self.ui_config.sidebar.display_label(self.active_tab)
+        } else {
+            self.active_tab.label().to_owned()
+        };
         let maintenance_message = self.maintenance_notification.clone();
         let transition_id = self.maintenance_transition_id;
         let icon_opacity_from = if self.maintenance_transition_from {
@@ -626,10 +777,14 @@ impl SidebarApp {
             .flex_shrink_0()
             .flex()
             .items_center()
-            .bg(rgb(0x101a2a))
+            .bg(if has_bg {
+                rgba(title_bg_hex.with_alpha(0.84))
+            } else {
+                rgb(title_bg_hex.as_u32()).into()
+            })
             .border_b_1()
-            .border_color(rgb(0x0d3d52))
-            .font_family("Be Vietnam Pro")
+            .border_color(rgb(border_hex))
+            .font_family(font_family)
             .when(is_macos && (sidebar_detached || login), |this| {
                 this.child(div().w(px(80.0)).h_full().flex_shrink_0())
             })
@@ -685,11 +840,7 @@ impl SidebarApp {
                             .text_size(px(13.0))
                             .font_weight(gpui::FontWeight::MEDIUM)
                             .text_color(title_color)
-                            .child(if login {
-                                "UIT-P Client"
-                            } else {
-                                self.active_tab.label()
-                            }),
+                            .child(title_text),
                     ),
             )
             .when_some(maintenance_message, |this, message| {
@@ -953,16 +1104,60 @@ impl SidebarApp {
         }
     }
 
-    fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if tab == Tab::TrangCuaToi && !self.customizable_enabled {
+    fn show_notice(&mut self, message: String, cx: &mut Context<Self>) {
+        self.sidebar_reaction_notice = Some(message);
+        self.sidebar_reaction_notice_id = self.sidebar_reaction_notice_id.wrapping_add(1);
+        let notice_id = self.sidebar_reaction_notice_id;
+
+        cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(SIDEBAR_REACTION_NOTICE_DURATION)
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                if this.sidebar_reaction_notice_id == notice_id {
+                    this.sidebar_reaction_notice = None;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    pub(crate) fn select_tab(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab == Tab::TrangCuaToi && !self.ui_config.experimental_enabled {
             return;
         }
         let previous_tab = self.active_tab;
         let changed = self.active_tab != tab;
+        if previous_tab == Tab::TrangCuaToi && changed {
+            self.custom_dashboard.reset_transient();
+        }
         self.active_tab = tab;
-        if let Some((target_y, target_h)) = self.tab_layouts.borrow().relative_rect(tab) {
+        if tab == Tab::TrangCuaToi {
+            // Auto-hide the sidebar into the detached hamburger drawer when entering Trang của tôi.
+            if !self.sidebar_open {
+                self.sidebar_open = true;
+                self.sidebar_visible = true;
+            }
+            self.close_sidebar(cx);
+            self.ensure_dashboard_data_loaded(cx);
+        } else if previous_tab == Tab::TrangCuaToi {
+            self.sidebar_open = false;
+            self.sidebar_visible = false;
+            self.sidebar_close_started_at = None;
+            self.sidebar_animation_id = self.sidebar_animation_id.wrapping_add(1);
+        }
+        if tab == Tab::CaiDat {
+            if self.active_indicator.visible && self.active_indicator.target_opacity > 0.0 {
+                self.active_indicator.target_opacity = 0.0;
+                self.indicator_animating = true;
+            }
+        } else if let Some((target_y, target_h)) = self.tab_layouts.borrow().relative_rect(tab) {
             if self.active_indicator.visible {
                 self.active_indicator.set_target(target_y, target_h);
+                self.active_indicator.target_opacity = 1.0;
                 self.indicator_animating = true;
             } else {
                 self.active_indicator.snap_to(target_y, target_h);
@@ -993,142 +1188,484 @@ impl SidebarApp {
         cx.notify();
     }
 
-    fn toggle_customization(&mut self, cx: &mut Context<Self>) {
-        let settings = UserSettings {
-            customizable_enabled: !self.customizable_enabled,
-        };
-        if let Err(error) = crate::user_settings::save(&settings) {
+    pub(crate) fn persist_ui_config(&mut self, cx: &mut Context<Self>) {
+        self.ui_config.sanitize();
+        crate::ui_config::set_global_surface_opacity(
+            ThemeConfig::effective(&self.ui_config).surface_opacity,
+        );
+        if let Err(error) = crate::ui_config::save(&self.ui_config) {
             self.error_dialog.update(cx, |dialog, cx| {
-                dialog.report(format!("Could not save user settings: {error:#}"), cx)
+                dialog.report(format!("Could not save ui_config.json: {error:#}"), cx)
             });
             return;
         }
-        self.customizable_enabled = settings.customizable_enabled;
+        self.tab_layouts.borrow_mut().tabs.clear();
         cx.notify();
     }
 
-    fn settings_page(&self, cx: &mut Context<Self>) -> gpui::AnyElement {
-        div()
-            .w_full()
-            .max_w(px(900.0))
-            .mx_auto()
-            .flex()
-            .flex_col()
-            .gap(px(20.0))
-            .font_family("Be Vietnam Pro")
-            .child(
-                div()
-                    .text_size(px(26.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(0xe4f0f4))
-                    .child("Cài đặt"),
-            )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(20.0))
-                    .p(px(20.0))
-                    .rounded(px(12.0))
-                    .bg(rgb(0x151f31))
-                    .border_1()
-                    .border_color(rgb(0x293449))
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .text_size(px(16.0))
-                                    .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(0xe4f0f4))
-                                    .child("Tùy chỉnh giao diện"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(px(13.0))
-                                    .text_color(rgb(0xb7d4df))
-                                    .child("Bật các tính năng cá nhân hóa thử nghiệm của cổng thông tin."),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("customization-toggle")
-                            .flex_shrink_0()
-                            .px(px(14.0))
-                            .py(px(8.0))
-                            .rounded(px(8.0))
-                            .bg(rgb(if self.customizable_enabled {
-                                0x0a627d
-                            } else {
-                                0x293449
-                            }))
-                            .text_color(rgb(0xffffff))
-                            .text_size(px(13.0))
-                            .cursor_pointer()
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.toggle_customization(cx);
-                            }))
-                            .child(if self.customizable_enabled {
-                                "Đang bật"
-                            } else {
-                                "Đang tắt"
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .p(px(16.0))
-                    .rounded(px(10.0))
-                    .bg(rgb(0x101a2a))
-                    .border_1()
-                    .border_color(rgb(0x293449))
-                    .text_size(px(13.0))
-                    .text_color(rgb(0xb7d4df))
-                    .child(
-                        "Các tùy chọn nền, biểu tượng và bố cục sẽ được bổ sung dần trong những phiên bản thử nghiệm tiếp theo.",
-                    ),
-            )
-            .into_any_element()
+    pub(crate) fn current_background_image(&self) -> Option<Arc<Image>> {
+        if !self.ui_config.experimental_enabled || self.ui_config.background.image_asset.is_none() {
+            return None;
+        }
+        self.active_bg_image.clone()
     }
 
-    fn custom_page(&self) -> gpui::AnyElement {
-        div()
-            .w_full()
-            .max_w(px(1100.0))
-            .mx_auto()
-            .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .font_family("Be Vietnam Pro")
-            .child(
-                div()
-                    .text_size(px(26.0))
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .text_color(rgb(0xe4f0f4))
-                    .child("Trang của tôi"),
-            )
-            .child(
-                div()
-                    .w_full()
-                    .min_h(px(240.0))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .p(px(24.0))
-                    .rounded(px(12.0))
-                    .bg(rgb(0x151f31))
-                    .border_1()
-                    .border_color(rgb(0x293449))
-                    .text_size(px(14.0))
-                    .text_color(rgb(0xb7d4df))
-                    .child(
-                        "Không gian cá nhân đã bật. Các widget và tùy chỉnh bố cục sẽ có trong bản thử nghiệm tiếp theo.",
-                    ),
-            )
-            .into_any_element()
+    pub(crate) fn ensure_background_image_loaded(&mut self, cx: &mut Context<Self>) {
+        if !self.ui_config.experimental_enabled {
+            self.active_bg_image = None;
+            return;
+        }
+        let Some(asset_path) = self.ui_config.background.image_asset.clone() else {
+            self.active_bg_image = None;
+            return;
+        };
+
+        let bucket = blur_intensity_to_bucket(self.ui_config.background.blur_intensity);
+        if self.asset_cache.has_background_entry(&asset_path, bucket) {
+            self.active_bg_image = self.asset_cache.get_cached_background(&asset_path, bucket);
+            return;
+        }
+
+        self.bg_load_generation = self.bg_load_generation.wrapping_add(1);
+        let generation = self.bg_load_generation;
+        cx.spawn(async move |this, cx| {
+            let asset_for_decode = asset_path.clone();
+            let decoded = cx
+                .background_executor()
+                .spawn(async move { decode_background_image(&asset_for_decode, bucket) })
+                .await;
+
+            let _ = this.update(cx, |this, cx| {
+                this.asset_cache
+                    .insert_background(asset_path, bucket, decoded.clone());
+                if this.bg_load_generation == generation {
+                    this.active_bg_image = decoded;
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn pick_and_cache_asset(
+        title: &'static str,
+        filter_name: &'static str,
+        extensions: &'static [&'static str],
+    ) -> tokio::sync::oneshot::Receiver<Option<anyhow::Result<PathBuf>>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        // Run rfd::FileDialog on a fresh OS thread so Windows COM initializes as STA
+        // (GPUI's background_executor threads use MTA, causing CoInitializeEx STA to fail).
+        let spawn_result = std::thread::Builder::new()
+            .name("uit-file-dialog".to_owned())
+            .spawn(move || {
+                let picked = rfd::FileDialog::new()
+                    .set_title(title)
+                    .add_filter(filter_name, extensions)
+                    .pick_file()
+                    .map(|path| crate::ui_config::cache_asset_file(&path));
+                let _ = tx.send(picked);
+            });
+        if let Err(error) = spawn_result {
+            eprintln!("UIT-P Client: failed to spawn file dialog thread: {error}");
+        }
+        rx
+    }
+
+    pub(crate) fn pick_background_image(&mut self, cx: &mut Context<Self>) {
+        let receiver = Self::pick_and_cache_asset(
+            "Chọn ảnh nền ứng dụng",
+            "Hình ảnh",
+            &["png", "jpg", "jpeg", "webp"],
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(relative_path) => {
+                    this.ui_config.background.image_asset = Some(relative_path);
+                    this.persist_ui_config(cx);
+                    this.ensure_background_image_loaded(cx);
+                    this.show_notice("Đã cập nhật ảnh nền.".to_owned(), cx);
+                }
+                Err(error) => {
+                    this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể lưu ảnh nền: {error:#}"), cx)
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn clear_background_image(&mut self, cx: &mut Context<Self>) {
+        self.ui_config.background.image_asset = None;
+        self.active_bg_image = None;
+        self.bg_load_generation = self.bg_load_generation.wrapping_add(1);
+        self.persist_ui_config(cx);
+    }
+
+    pub(crate) fn pick_custom_tab_icon(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab == Tab::CaiDat {
+            return;
+        }
+        let receiver = Self::pick_and_cache_asset(
+            "Chọn biểu tượng tùy chỉnh",
+            "Biểu tượng & Ảnh",
+            &["png", "jpg", "jpeg", "webp", "svg", "ico"],
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(relative_path) => {
+                    this.asset_cache.invalidate_icon(&relative_path);
+                    this.ui_config
+                        .sidebar
+                        .set_tab_icon(tab, Some(IconSource::CustomImage(relative_path)));
+                    this.settings_editor.icon_picker_tab = None;
+                    this.persist_ui_config(cx);
+                    this.show_notice("Đã cập nhật biểu tượng.".to_owned(), cx);
+                }
+                Err(error) => {
+                    this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể lưu biểu tượng: {error:#}"), cx)
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn portal_data_snapshot(&self, cx: &gpui::App) -> PortalDataSnapshot {
+        let login = self.login_page.read(cx);
+        let timetable = self.timetable_page.read(cx);
+        let score = self.score_table_page.read(cx);
+        let conduct = self.conduct_score_page.read(cx);
+        let nms = self.nms_page.read(cx);
+        let profile = self.profile_page.read(cx);
+
+        PortalDataSnapshot {
+            student_name: login.student_name().to_owned(),
+            student_id: login.student_id().to_owned(),
+            student_class: login.student_class().to_owned(),
+            major: login.major().to_owned(),
+            student_photo: login.student_photo(),
+            school_email: profile.profile().and_then(|p| p.school_email.clone()),
+            dashboard_stats: login.dashboard_stats(),
+            today_timetable: timetable.today_summary(),
+            score_table: score.report().cloned(),
+            score_loading: score.is_loading(),
+            score_error: score.error().map(str::to_owned),
+            conduct_score: conduct.report().cloned(),
+            conduct_loading: conduct.is_loading(),
+            conduct_error: conduct.error().map(str::to_owned),
+            nms: nms.snapshot().cloned(),
+            nms_loading: nms.is_loading(),
+            nms_error: nms.error().map(str::to_owned),
+        }
+    }
+
+    pub(crate) fn ensure_dashboard_data_loaded(&mut self, cx: &mut Context<Self>) {
+        let mut need_timetable = false;
+        let mut need_score = false;
+        let mut need_conduct = false;
+        let mut need_nms = false;
+        let mut need_profile = false;
+
+        for w in &self.ui_config.dashboard.widgets {
+            match &w.kind {
+                WidgetKind::PortalData { widget } => match widget {
+                    PortalWidgetType::TodayTimetable => need_timetable = true,
+                    PortalWidgetType::ScoreTable | PortalWidgetType::CtdtProgress => {
+                        need_score = true
+                    }
+                    PortalWidgetType::ConductScore => need_conduct = true,
+                    PortalWidgetType::Bandwidth
+                    | PortalWidgetType::BandwidthDaily
+                    | PortalWidgetType::BandwidthStats
+                    | PortalWidgetType::BandwidthSessions => need_nms = true,
+                    PortalWidgetType::StudentHeader
+                    | PortalWidgetType::StatCumulativeGpa
+                    | PortalWidgetType::StatAccumulatedCredits
+                    | PortalWidgetType::StatConductScore
+                    | PortalWidgetType::StatPrevSemesterGpa
+                    | PortalWidgetType::SchoolAnnouncements
+                    | PortalWidgetType::PendingServices
+                    | PortalWidgetType::AcademicAdvisor
+                    | PortalWidgetType::GpaTrend
+                    | PortalWidgetType::ExamSchedule
+                    | PortalWidgetType::Tuition => {}
+                },
+                WidgetKind::TemplateCard { content } => {
+                    if content.contains("{timetable.") {
+                        need_timetable = true;
+                    }
+                    if content.contains("{score_board.") {
+                        need_score = true;
+                    }
+                    if content.contains("{training.") {
+                        need_conduct = true;
+                    }
+                    if content.contains("{bandwidth.") {
+                        need_nms = true;
+                    }
+                    if content.contains("{student.email}") {
+                        need_profile = true;
+                    }
+                }
+                WidgetKind::MediaCard { .. } => {}
+            }
+        }
+
+        if need_timetable {
+            self.timetable_page.update(cx, |p, cx| p.load_if_empty(cx));
+        }
+        if need_score {
+            self.score_table_page.update(cx, |p, cx| p.load(cx));
+        }
+        if need_conduct {
+            self.conduct_score_page
+                .update(cx, |p, cx| p.load_if_empty(cx));
+        }
+        if need_nms && self.nms_page.read(cx).snapshot().is_none() {
+            self.nms_page.update(cx, |p, cx| p.load_once(cx));
+        }
+        if need_profile {
+            self.profile_page.update(cx, |p, cx| p.load_if_idle(cx));
+        }
+    }
+
+    pub(crate) fn pick_media_card_image(&mut self, widget_id: String, cx: &mut Context<Self>) {
+        let receiver = Self::pick_and_cache_asset(
+            "Chọn hình ảnh / GIF cho thẻ",
+            "Hình ảnh & GIF",
+            &["png", "jpg", "jpeg", "webp", "gif", "svg"],
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(relative_path) => {
+                    this.asset_cache.invalidate_media(&relative_path);
+                    if let Some(widget) = this
+                        .ui_config
+                        .dashboard
+                        .widgets
+                        .iter_mut()
+                        .find(|w| w.id == widget_id)
+                        && let WidgetKind::MediaCard { asset_path, .. } = &mut widget.kind
+                    {
+                        *asset_path = relative_path;
+                    }
+                    this.persist_ui_config(cx);
+                    this.show_notice("Đã cập nhật ảnh thẻ.".to_owned(), cx);
+                }
+                Err(error) => {
+                    this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể lưu ảnh thẻ: {error:#}"), cx)
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn attach_dropped_media_file(
+        &mut self,
+        widget_id: Option<String>,
+        source_path: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
+        let ext = source_path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| e.to_ascii_lowercase())
+            .unwrap_or_default();
+        if !matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "gif" | "svg") {
+            self.show_notice(
+                "Định dạng không hỗ trợ (hỗ trợ PNG, JPG, WebP, GIF, SVG).".to_owned(),
+                cx,
+            );
+            return;
+        }
+
+        let fallback_title = source_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or("Thẻ hình ảnh")
+            .to_owned();
+
+        match crate::ui_config::cache_asset_file(&source_path) {
+            Ok(relative_path) => {
+                self.asset_cache.invalidate_media(&relative_path);
+                if let Some(id) = widget_id {
+                    if let Some(widget) = self
+                        .ui_config
+                        .dashboard
+                        .widgets
+                        .iter_mut()
+                        .find(|w| w.id == id)
+                        && let WidgetKind::MediaCard { asset_path, .. } = &mut widget.kind
+                    {
+                        *asset_path = relative_path;
+                    }
+                    self.persist_ui_config(cx);
+                    self.show_notice("Đã cập nhật ảnh thẻ.".to_owned(), cx);
+                } else {
+                    let id = self.ui_config.dashboard.add_widget(
+                        fallback_title,
+                        WidgetKind::MediaCard {
+                            asset_path: relative_path,
+                            object_fit: MediaObjectFit::Cover,
+                            overlay_text: None,
+                        },
+                    );
+                    self.custom_dashboard.selected_widget_id = Some(id);
+                    self.persist_ui_config(cx);
+                    self.show_notice("Đã thêm thẻ ảnh mới.".to_owned(), cx);
+                }
+            }
+            Err(error) => {
+                self.error_dialog.update(cx, |dialog, cx| {
+                    dialog.report(format!("Không thể lưu tệp ảnh kéo thả: {error:#}"), cx)
+                });
+            }
+        }
+    }
+
+    pub(crate) fn pick_custom_widget_icon(&mut self, widget_id: String, cx: &mut Context<Self>) {
+        let receiver = Self::pick_and_cache_asset(
+            "Chọn biểu tượng thẻ",
+            "Biểu tượng & Ảnh",
+            &["png", "jpg", "jpeg", "webp", "svg", "ico"],
+        );
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(relative_path) => {
+                    this.asset_cache.invalidate_icon(&relative_path);
+                    if let Some(widget) = this
+                        .ui_config
+                        .dashboard
+                        .widgets
+                        .iter_mut()
+                        .find(|w| w.id == widget_id)
+                    {
+                        widget.icon = Some(IconSource::CustomImage(relative_path));
+                    }
+                    this.custom_dashboard.icon_picker_open = false;
+                    this.persist_ui_config(cx);
+                    this.show_notice("Đã cập nhật biểu tượng thẻ.".to_owned(), cx);
+                }
+                Err(error) => {
+                    this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể lưu biểu tượng thẻ: {error:#}"), cx)
+                    });
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn pin_portal_widget_to_dashboard(
+        &mut self,
+        widget: PortalWidgetType,
+        title: String,
+        open_dashboard: bool,
+        cx: &mut Context<Self>,
+    ) {
+        crate::pin_menu::clear(cx);
+        if !self.ui_config.experimental_enabled {
+            cx.notify();
+            return;
+        }
+        let id = self
+            .ui_config
+            .dashboard
+            .add_widget(title.clone(), WidgetKind::PortalData { widget });
+        self.custom_dashboard.selected_widget_id = Some(id);
+        self.ensure_dashboard_data_loaded(cx);
+        self.persist_ui_config(cx);
+
+        let dest_name = self.ui_config.sidebar.display_label(Tab::TrangCuaToi);
+        self.show_notice(format!("Đã thêm \"{title}\" vào {dest_name}!"), cx);
+        if open_dashboard {
+            self.select_tab(Tab::TrangCuaToi, cx);
+        }
+    }
+
+    pub(crate) fn toggle_customization(&mut self, cx: &mut Context<Self>) {
+        let mut next_config = self.ui_config.clone();
+        next_config.experimental_enabled = !next_config.experimental_enabled;
+        if let Err(error) = crate::ui_config::save(&next_config) {
+            self.error_dialog.update(cx, |dialog, cx| {
+                dialog.report(format!("Could not save ui_config.json: {error:#}"), cx)
+            });
+            return;
+        }
+        self.ui_config = next_config;
+        crate::pin_menu::set_enabled(self.ui_config.experimental_enabled, cx);
+        crate::ui_config::set_global_surface_opacity(
+            ThemeConfig::effective(&self.ui_config).surface_opacity,
+        );
+        self.settings_editor.reset();
+        self.custom_dashboard.reset_transient();
+        self.custom_dashboard.selected_widget_id = None;
+        self.custom_dashboard.inspector_open = false;
+        self.tab_layouts.borrow_mut().tabs.clear();
+        self.ensure_background_image_loaded(cx);
+        if !self.ui_config.experimental_enabled && self.active_tab == Tab::TrangCuaToi {
+            self.select_tab(Tab::TrangChu, cx);
+            return;
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn reset_ui_to_default(&mut self, cx: &mut Context<Self>) {
+        match crate::ui_config::reset_to_default() {
+            Ok(default_config) => {
+                self.ui_config = default_config;
+                crate::pin_menu::set_enabled(self.ui_config.experimental_enabled, cx);
+                crate::ui_config::set_global_surface_opacity(
+                    ThemeConfig::effective(&self.ui_config).surface_opacity,
+                );
+                self.settings_editor.reset();
+                self.custom_dashboard.reset_transient();
+                self.custom_dashboard.selected_widget_id = None;
+                self.custom_dashboard.inspector_open = false;
+                self.asset_cache.clear();
+                self.active_bg_image = None;
+                self.bg_load_generation = self.bg_load_generation.wrapping_add(1);
+                self.tab_layouts.borrow_mut().tabs.clear();
+                if self.active_tab == Tab::TrangCuaToi {
+                    self.select_tab(Tab::TrangChu, cx);
+                }
+                self.show_notice("Đã đặt lại giao diện về mặc định.".to_owned(), cx);
+            }
+            Err(error) => {
+                self.error_dialog.update(cx, |dialog, cx| {
+                    dialog.report(format!("Could not reset UI configuration: {error:#}"), cx)
+                });
+            }
+        }
+    }
+
+    fn settings_page(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        settings_view::render_settings_page(self, cx)
+    }
+
+    fn custom_page(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        custom_dashboard::render_custom_dashboard(self, cx)
     }
 
     fn animate_page_transition(&mut self, cx: &mut Context<Self>) {
@@ -1223,13 +1760,35 @@ impl SidebarApp {
         }
     }
 
+    fn is_active_tab_visible_in_scroll(&self) -> bool {
+        if self.active_tab == Tab::CaiDat {
+            return false;
+        }
+        if self.active_tab == Tab::TrangCuaToi {
+            return self.ui_config.experimental_enabled;
+        }
+        if !self.ui_config.experimental_enabled {
+            return true;
+        }
+        self.ui_config
+            .sidebar
+            .groups
+            .iter()
+            .any(|group| !group.collapsed && group.tabs.contains(&self.active_tab))
+    }
+
     fn step_tab_indicators(&mut self, window: &mut Window, sidebar_shown: bool) {
         if let Some(pos) = self.last_sidebar_mouse_pos {
             self.sync_hover_target_from_point(pos);
         }
 
         if sidebar_shown {
-            if let Some((target_y, target_h)) =
+            if !self.is_active_tab_visible_in_scroll() {
+                if self.active_indicator.visible && self.active_indicator.target_opacity > 0.0 {
+                    self.active_indicator.target_opacity = 0.0;
+                    self.indicator_animating = true;
+                }
+            } else if let Some((target_y, target_h)) =
                 self.tab_layouts.borrow().relative_rect(self.active_tab)
             {
                 if !self.active_indicator.visible {
@@ -1238,8 +1797,10 @@ impl SidebarApp {
                     self.active_indicator.target_opacity = 1.0;
                 } else if (self.active_indicator.target_y - target_y).abs() >= 0.1
                     || (self.active_indicator.target_h - target_h).abs() >= 0.1
+                    || self.active_indicator.target_opacity < 1.0
                 {
                     self.active_indicator.set_target(target_y, target_h);
+                    self.active_indicator.target_opacity = 1.0;
                     self.indicator_animating = true;
                 }
             } else {
@@ -1313,32 +1874,80 @@ impl SidebarApp {
         cx.notify();
     }
 
-    fn nav_button(&self, tab: Tab, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn nav_button(
+        &mut self,
+        tab: Tab,
+        group_id: Option<&str>,
+        theme: &ThemeConfig,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let is_active = self.active_tab == tab;
+        let experimental = self.ui_config.experimental_enabled;
+        let accent = theme.primary_accent.as_u32();
+        let active_text = theme.active_text_on_accent().as_u32();
+        let idle_text = theme.text_primary.as_u32();
 
-        let (bg_color, text_color) = if is_active {
+        let (bg_color, text_hex) = if is_active {
             let fallback_bg = if self.active_indicator.visible {
                 rgba(0x00000000)
             } else {
-                rgb(0x0a627d).into()
+                rgb(accent).into()
             };
-            (fallback_bg, rgb(0xffffff))
+            (fallback_bg, active_text)
         } else {
-            (rgba(0x00000000), rgb(0xe4f0f4))
+            (rgba(0x00000000), idle_text)
         };
 
-        let icon_state = if is_active { "active" } else { "idle" };
-        let icon_path = format!("lucide-icons/{}-{}.svg", tab_icon(tab).name(), icon_state);
+        let default_icon = tab_icon(tab);
+        let icon_element = if experimental {
+            let icon_source = self
+                .ui_config
+                .sidebar
+                .icon_for_tab(tab, default_icon.name());
+            render_icon(
+                &icon_source,
+                default_icon,
+                18.0,
+                text_hex,
+                &mut self.asset_cache,
+            )
+        } else {
+            let icon_state = if is_active { "active" } else { "idle" };
+            let icon_path = format!("lucide-icons/{}-{}.svg", default_icon.name(), icon_state);
+            svg()
+                .path(icon_path)
+                .text_color(rgb(text_hex))
+                .w(px(16.0))
+                .h(px(16.0))
+                .flex_shrink_0()
+                .into_any_element()
+        };
 
-        div()
-            .font_family("Be Vietnam Pro")
+        let label = if experimental {
+            self.ui_config.sidebar.display_label(tab)
+        } else {
+            tab.label().to_owned()
+        };
+        let font_family = if experimental {
+            theme.font_family.clone()
+        } else {
+            "Be Vietnam Pro".to_owned()
+        };
+
+        let draggable = experimental && group_id.is_some() && tab != Tab::CaiDat && tab != Tab::TrangCuaToi;
+        let drop_group_id = group_id.map(str::to_owned);
+        let drag_label = label.clone();
+        let drag_font = font_family.clone();
+
+        let mut item = div()
+            .font_family(font_family)
             .id(SharedString::from(format!("tab-{:?}", tab)))
             .w_full()
             .px(px(12.0))
             .py(px(8.0))
             .rounded(px(8.0))
             .bg(bg_color)
-            .text_color(text_color)
+            .text_color(rgb(text_hex))
             .text_size(px(14.0))
             .overflow_hidden()
             .whitespace_nowrap()
@@ -1354,35 +1963,308 @@ impl SidebarApp {
                     this.select_tab(tab, cx);
                 }),
             )
-            .child(
-                svg()
-                    .path(icon_path)
-                    .text_color(text_color)
-                    .w(px(16.0))
-                    .h(px(16.0))
-                    .flex_shrink_0(),
-            )
+            .child(icon_element)
             .child(
                 div()
+                    .flex_1()
                     .min_w(px(0.0))
                     .overflow_hidden()
                     .whitespace_nowrap()
                     .text_ellipsis()
-                    .child(tab.label()),
-            )
-            .into_any_element()
+                    .child(label),
+            );
+
+        if draggable {
+            item = item
+                .child(
+                    svg()
+                        .path("lucide-icons/grip-vertical-themed.svg")
+                        .w(px(13.0))
+                        .h(px(13.0))
+                        .text_color(rgba(theme.text_secondary.with_alpha(0.55)))
+                        .flex_shrink_0(),
+                )
+                .on_drag(
+                    DraggedTab {
+                        tab,
+                        label: drag_label,
+                    },
+                    move |dragged, _, _, cx| {
+                        cx.new(|_| DragTabPreview {
+                            label: dragged.label.clone(),
+                            accent,
+                            text_color: active_text,
+                            font_family: drag_font.clone(),
+                        })
+                    },
+                )
+                .drag_over::<DraggedTab>(move |style, _, _, _| {
+                    style.border_t_2().border_color(rgb(accent))
+                });
+
+            if let Some(target_group_id) = drop_group_id {
+                item = item.on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                    this.ui_config.sidebar.move_tab_to_group(
+                        dragged.tab,
+                        &target_group_id,
+                        Some(tab),
+                    );
+                    this.persist_ui_config(cx);
+                }));
+            }
+        }
+
+        item.into_any_element()
     }
 
-    fn sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    fn sidebar(&mut self, cx: &mut Context<Self>) -> gpui::AnyElement {
+        let experimental = self.ui_config.experimental_enabled;
+        let theme = ThemeConfig::effective(&self.ui_config);
+        let has_bg = experimental && self.active_bg_image.is_some();
+        let sidebar_bg_hex = theme.app_background;
+        let border_hex = if experimental {
+            theme.border_color.as_u32()
+        } else {
+            0x0d3d52
+        };
+        let header_color = if experimental {
+            theme.text_secondary.as_u32()
+        } else {
+            0xb7d4df
+        };
+        let accent = theme.primary_accent.as_u32();
+        let hover_accent = if experimental {
+            theme.hover_accent().as_u32()
+        } else {
+            0x0a394d
+        };
+        let font_family = if experimental {
+            theme.font_family.clone()
+        } else {
+            "Be Vietnam Pro".to_owned()
+        };
+
+        let mut list_container = div()
+            .relative()
+            .w_full()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .font_family(font_family.clone())
+            .on_children_prepainted({
+                let tab_layouts = Rc::clone(&self.tab_layouts);
+                move |bounds, _, _| {
+                    if let Some(anchor) = bounds.first() {
+                        tab_layouts.borrow_mut().container_y = anchor.origin.y;
+                    }
+                }
+            })
+            .child(div().absolute().top_0().left_0().w_0().h_0())
+            .when(self.hover_indicator.visible, |this| {
+                this.child(self.hover_indicator.render(hover_accent))
+            })
+            .when(self.active_indicator.visible, |this| {
+                this.child(self.active_indicator.render(accent))
+            });
+
+        if experimental {
+            let tab_layouts = Rc::clone(&self.tab_layouts);
+            let personal_btn = self.nav_button(Tab::TrangCuaToi, None, &theme, cx);
+            list_container = list_container.child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .mt(px(4.0))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        if let Some(&bound) = bounds.get(1) {
+                            tab_layouts
+                                .borrow_mut()
+                                .tabs
+                                .insert(Tab::TrangCuaToi, bound);
+                        }
+                    })
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .pb(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(rgb(header_color))
+                            .child("CÁ NHÂN"),
+                    )
+                    .child(personal_btn),
+            );
+
+            let groups = self.ui_config.sidebar.groups.clone();
+            for group in groups {
+                let group_id = group.id.clone();
+                let group_id_toggle = group_id.clone();
+                let group_id_drop = group_id.clone();
+                let group_id_empty_drop = group_id.clone();
+                let group_tabs = group.tabs.clone();
+                let collapsed = group.collapsed;
+                let tab_layouts = Rc::clone(&self.tab_layouts);
+
+                let mut group_el = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .mt(px(12.0))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        let mut layouts = tab_layouts.borrow_mut();
+                        if collapsed {
+                            for &tab in &group_tabs {
+                                layouts.tabs.remove(&tab);
+                            }
+                        } else {
+                            for (&tab, &bound) in group_tabs.iter().zip(bounds.iter().skip(1)) {
+                                layouts.tabs.insert(tab, bound);
+                            }
+                        }
+                    })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("sidebar-group-hdr-{}", group.id)))
+                            .px(px(10.0))
+                            .py(px(4.0))
+                            .rounded(px(6.0))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(6.0))
+                            .cursor_pointer()
+                            .hover(move |style| style.bg(rgba(theme.border_color.with_alpha(0.35))))
+                            .drag_over::<DraggedTab>(move |style, _, _, _| {
+                                style
+                                    .bg(rgba(theme.primary_accent.with_alpha(0.25)))
+                                    .border_1()
+                                    .border_color(rgb(accent))
+                            })
+                            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                                this.ui_config.sidebar.move_tab_to_group(
+                                    dragged.tab,
+                                    &group_id_drop,
+                                    None,
+                                );
+                                this.persist_ui_config(cx);
+                            }))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(move |this, _, _, cx| {
+                                    this.ui_config
+                                        .sidebar
+                                        .toggle_group_collapsed(&group_id_toggle);
+                                    this.persist_ui_config(cx);
+                                }),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w(px(0.0))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(header_color))
+                                    .child(group.label.clone()),
+                            )
+                            .child(
+                                svg()
+                                    .path(if collapsed {
+                                        "lucide-icons/chevron-right-themed.svg"
+                                    } else {
+                                        "lucide-icons/chevron-down-themed.svg"
+                                    })
+                                    .w(px(13.0))
+                                    .h(px(13.0))
+                                    .text_color(rgb(header_color))
+                                    .flex_shrink_0(),
+                            ),
+                    );
+
+                if !collapsed {
+                    if group.tabs.is_empty() {
+                        group_el = group_el.child(
+                            div()
+                                .id(SharedString::from(format!("sidebar-empty-{}", group.id)))
+                                .px(px(12.0))
+                                .py(px(8.0))
+                                .rounded(px(6.0))
+                                .border_1()
+                                .border_color(rgba(theme.border_color.with_alpha(0.5)))
+                                .text_size(px(11.0))
+                                .text_color(rgba(theme.text_secondary.with_alpha(0.75)))
+                                .drag_over::<DraggedTab>(move |style, _, _, _| {
+                                    style
+                                        .bg(rgba(theme.primary_accent.with_alpha(0.25)))
+                                        .border_color(rgb(accent))
+                                })
+                                .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                                    this.ui_config.sidebar.move_tab_to_group(
+                                        dragged.tab,
+                                        &group_id_empty_drop,
+                                        None,
+                                    );
+                                    this.persist_ui_config(cx);
+                                }))
+                                .child("Kéo mục vào nhóm này..."),
+                        );
+                    } else {
+                        for &tab in &group.tabs {
+                            let btn = self.nav_button(tab, Some(&group_id), &theme, cx);
+                            group_el = group_el.child(btn);
+                        }
+                    }
+                }
+
+                list_container = list_container.child(group_el);
+            }
+        } else {
+            for (header, tabs) in SECTIONS {
+                let tab_layouts = Rc::clone(&self.tab_layouts);
+                let mut section_el = div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.0))
+                    .mt(px(12.0))
+                    .on_children_prepainted(move |bounds, _, _| {
+                        let mut layouts = tab_layouts.borrow_mut();
+                        for (&tab, &bound) in tabs.iter().zip(bounds.iter().skip(1)) {
+                            layouts.tabs.insert(tab, bound);
+                        }
+                    })
+                    .child(
+                        div()
+                            .px(px(12.0))
+                            .pb(px(4.0))
+                            .text_size(px(11.0))
+                            .text_color(rgb(header_color))
+                            .child(*header),
+                    );
+                for &tab in *tabs {
+                    let btn = self.nav_button(tab, None, &theme, cx);
+                    section_el = section_el.child(btn);
+                }
+                list_container = list_container.child(section_el);
+            }
+        }
+
+        let footer = self.pinned_settings_footer(&theme, has_bg, cx);
+
         div()
             .w(px(SIDEBAR_WIDTH))
             .h_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .bg(rgb(0x0c1322))
+            .bg(if has_bg {
+                rgba(sidebar_bg_hex.with_alpha(0.84))
+            } else {
+                rgb(sidebar_bg_hex.as_u32()).into()
+            })
             .border_r_1()
-            .border_color(rgb(0x0d3d52))
+            .border_color(rgb(border_hex))
             .shadow(vec![BoxShadow {
                 color: rgba(0x00000040).into(),
                 offset: gpui::point(px(4.0), px(0.0)),
@@ -1394,9 +2276,9 @@ impl SidebarApp {
                     div()
                         .h(px(40.0))
                         .flex_shrink_0()
-                        .bg(rgb(0x101a2a))
+                        .bg(rgb(theme.titlebar_background().as_u32()))
                         .border_b_1()
-                        .border_color(rgb(0x0d3d52)),
+                        .border_color(rgb(border_hex)),
                 )
             })
             .child(
@@ -1485,101 +2367,102 @@ impl SidebarApp {
                     }))
                     .px(px(12.0))
                     .py(px(8.0))
+                    .child(list_container),
+            )
+            .child(footer)
+            .into_any_element()
+    }
+
+    fn pinned_settings_footer(
+        &self,
+        theme: &ThemeConfig,
+        has_bg: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
+        let experimental = self.ui_config.experimental_enabled;
+        let is_active = self.active_tab == Tab::CaiDat;
+        let accent = theme.primary_accent.as_u32();
+        let hover_accent = if experimental {
+            theme.hover_accent().as_u32()
+        } else {
+            0x0a394d
+        };
+        let border_hex = if experimental {
+            theme.border_color.as_u32()
+        } else {
+            0x0d3d52
+        };
+        let text_hex = if is_active {
+            theme.active_text_on_accent().as_u32()
+        } else {
+            theme.text_primary.as_u32()
+        };
+        let font_family = if experimental {
+            theme.font_family.clone()
+        } else {
+            "Be Vietnam Pro".to_owned()
+        };
+
+        div()
+            .flex_shrink_0()
+            .px(px(12.0))
+            .py(px(10.0))
+            .border_t_1()
+            .border_color(rgb(border_hex))
+            .bg(if has_bg {
+                rgba(theme.app_background.with_alpha(0.84))
+            } else {
+                rgb(theme.app_background.as_u32()).into()
+            })
+            .child(
+                div()
+                    .font_family(font_family)
+                    .id("tab-CaiDat-pinned")
+                    .w_full()
+                    .px(px(12.0))
+                    .py(px(8.0))
+                    .rounded(px(8.0))
+                    .bg(if is_active {
+                        rgb(accent).into()
+                    } else {
+                        rgba(0x00000000)
+                    })
+                    .when(!is_active, |this| {
+                        this.hover(move |style| style.bg(rgb(hover_accent)))
+                    })
+                    .text_color(rgb(text_hex))
+                    .text_size(px(14.0))
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .cursor_pointer()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, _, _, cx| {
+                            this.notify_sidebar_reaction(cx);
+                            this.select_tab(Tab::CaiDat, cx);
+                        }),
+                    )
+                    .child(
+                        svg()
+                            .path(format!("lucide-icons/{}-themed.svg", tab_icon(Tab::CaiDat).name()))
+                            .text_color(rgb(text_hex))
+                            .w(px(16.0))
+                            .h(px(16.0))
+                            .flex_shrink_0(),
+                    )
                     .child(
                         div()
-                            .relative()
-                            .w_full()
-                            .flex()
-                            .flex_col()
-                            .gap(px(4.0))
-                            .on_children_prepainted({
-                                let tab_layouts = Rc::clone(&self.tab_layouts);
-                                move |bounds, _, _| {
-                                    if let Some(anchor) = bounds.first() {
-                                        tab_layouts.borrow_mut().container_y = anchor.origin.y;
-                                    }
-                                }
-                            })
-                            .child(div().absolute().top_0().left_0().w_0().h_0())
-                            .when(self.hover_indicator.visible, |this| {
-                                this.child(self.hover_indicator.render(0x0a394d))
-                            })
-                            .when(self.active_indicator.visible, |this| {
-                                this.child(self.active_indicator.render(0x0a627d))
-                            })
-                            .children(SECTIONS.iter().map(|(header, tabs)| {
-                                let tab_layouts = Rc::clone(&self.tab_layouts);
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .mt(px(12.0))
-                                    .on_children_prepainted(move |bounds, _, _| {
-                                        let mut layouts = tab_layouts.borrow_mut();
-                                        for (&tab, &bound) in tabs.iter().zip(bounds.iter().skip(1))
-                                        {
-                                            layouts.tabs.insert(tab, bound);
-                                        }
-                                    })
-                                    .child(
-                                        div()
-                                            .px(px(12.0))
-                                            .pb(px(4.0))
-                                            .text_size(px(11.0))
-                                            .text_color(rgb(0xb7d4df))
-                                            .child(*header),
-                                    )
-                                    .children(tabs.iter().map(|&tab| self.nav_button(tab, cx)))
-                            }))
-                            .when(self.customizable_enabled, |this| {
-                                let tab_layouts = Rc::clone(&self.tab_layouts);
-                                this.child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(2.0))
-                                        .mt(px(12.0))
-                                        .on_children_prepainted(move |bounds, _, _| {
-                                            if let Some(&bound) = bounds.get(1) {
-                                                tab_layouts
-                                                    .borrow_mut()
-                                                    .tabs
-                                                    .insert(Tab::TrangCuaToi, bound);
-                                            }
-                                        })
-                                        .child(
-                                            div()
-                                                .px(px(12.0))
-                                                .pb(px(4.0))
-                                                .text_size(px(11.0))
-                                                .text_color(rgb(0xb7d4df))
-                                                .child("CÁ NHÂN"),
-                                        )
-                                        .child(self.nav_button(Tab::TrangCuaToi, cx)),
-                                )
-                            })
-                            .child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .gap(px(2.0))
-                                    .mt(px(12.0))
-                                    .on_children_prepainted({
-                                        let tab_layouts = Rc::clone(&self.tab_layouts);
-                                        move |bounds, _, _| {
-                                            if let Some(&bound) = bounds.first() {
-                                                tab_layouts
-                                                    .borrow_mut()
-                                                    .tabs
-                                                    .insert(Tab::CaiDat, bound);
-                                            }
-                                        }
-                                    })
-                                    .child(self.nav_button(Tab::CaiDat, cx)),
-                            ),
+                            .min_w(px(0.0))
+                            .overflow_hidden()
+                            .whitespace_nowrap()
+                            .text_ellipsis()
+                            .child(Tab::CaiDat.label()),
                     ),
             )
-            .into_any_element()
     }
 }
 
@@ -1631,7 +2514,8 @@ impl Render for SidebarApp {
                     | AuthTransition::FadingOutLogin
             );
         let viewport_width = window.viewport_size().width;
-        let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+        let sidebar_detached =
+            viewport_width < px(SIDEBAR_BREAKPOINT) || self.active_tab == Tab::TrangCuaToi;
         let sidebar_shown = !showing_login && (!sidebar_detached || self.sidebar_visible);
         self.step_tab_indicators(window, sidebar_shown);
 
@@ -1680,16 +2564,44 @@ impl Render for SidebarApp {
             }
         } else {
             let viewport_width = window.viewport_size().width;
-            let sidebar_detached = viewport_width < px(SIDEBAR_BREAKPOINT);
+            let sidebar_detached =
+                viewport_width < px(SIDEBAR_BREAKPOINT) || self.active_tab == Tab::TrangCuaToi;
             let compact_titlebar = viewport_width < px(520.0);
             let dashboard_narrow = viewport_width < px(1150.0);
 
-            let today_timetable = self.timetable_page.read(cx).today_summary();
-            let page = div()
-                .id("page-transition-content")
-                .w_full()
-                .opacity(self.page_opacity)
-                .child(match self.displayed_tab {
+            let theme = ThemeConfig::effective(&self.ui_config);
+            let app_bg_hex = theme.app_background;
+            let bg_image = self.current_background_image();
+            let bg_opacity = self.ui_config.background.opacity;
+            let bg_dim_alpha = self.ui_config.background.blur_intensity * 0.72;
+            let experimental = self.ui_config.experimental_enabled;
+
+            let is_custom_dashboard = self.displayed_tab == Tab::TrangCuaToi;
+            let content = if is_custom_dashboard {
+                let custom_view = self.custom_page(cx);
+                div()
+                    .id("custom-dashboard-viewport")
+                    .flex_1()
+                    .size_full()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .overflow_hidden()
+                    .opacity(self.page_opacity)
+                    .child(custom_view)
+                    .when(sidebar_detached, |this| {
+                        this.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                if event.position.x >= px(SIDEBAR_WIDTH) {
+                                    this.close_sidebar(cx);
+                                }
+                            }),
+                        )
+                    })
+                    .into_any_element()
+            } else {
+                let today_timetable = self.timetable_page.read(cx).today_summary();
+                let page_body = match self.displayed_tab {
                     Tab::TrangChu => dashboard(
                         dashboard_narrow,
                         &student_name,
@@ -1706,51 +2618,98 @@ impl Render for SidebarApp {
                     Tab::BangDiem => self.score_table_page.clone().into_any_element(),
                     Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
-                    Tab::TrangCuaToi => self.custom_page(),
                     Tab::CaiDat => self.settings_page(cx),
-                    tab => div()
-                        .w_full()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(24.0))
-                        .child(tab.label())
-                        .into_any_element(),
-                });
+                    tab => {
+                        let label = if experimental {
+                            self.ui_config.sidebar.display_label(tab)
+                        } else {
+                            tab.label().to_owned()
+                        };
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_size(px(24.0))
+                            .text_color(rgb(theme.text_primary.as_u32()))
+                            .font_family(theme.font_family.clone())
+                            .child(label)
+                            .into_any_element()
+                    }
+                };
 
-            let content = div()
-                .id("main-content-scroll")
-                .flex_1()
-                .w_full()
-                .min_w(px(0.0))
-                .min_h(px(0.0))
-                .overflow_x_hidden()
-                .overflow_y_scroll()
-                .px(px(24.0))
-                .py(px(24.0))
-                .text_size(px(22.0))
-                .text_color(rgb(0x123044))
-                .child(page)
-                .when(sidebar_detached, |this| {
-                    this.on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                            if event.position.x >= px(SIDEBAR_WIDTH) {
-                                this.close_sidebar(cx);
-                            }
-                        }),
+                let page = div()
+                    .id("page-transition-content")
+                    .w_full()
+                    .opacity(self.page_opacity)
+                    .child(page_body);
+
+                div()
+                    .id("main-content-scroll")
+                    .flex_1()
+                    .w_full()
+                    .min_w(px(0.0))
+                    .min_h(px(0.0))
+                    .overflow_x_hidden()
+                    .overflow_y_scroll()
+                    .px(px(24.0))
+                    .py(px(24.0))
+                    .text_size(px(22.0))
+                    .text_color(rgb(theme.text_primary.as_u32()))
+                    .child(page)
+                    .when(sidebar_detached, |this| {
+                        this.on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                                if event.position.x >= px(SIDEBAR_WIDTH) {
+                                    this.close_sidebar(cx);
+                                }
+                            }),
+                        )
+                    })
+                    .into_any_element()
+            };
+
+            let titlebar_el = self.titlebar(
+                window.is_maximized(),
+                sidebar_detached,
+                false,
+                compact_titlebar,
+                cx,
+            );
+
+            let bg_layer = bg_image.map(|image| {
+                div()
+                    .absolute()
+                    .inset_0()
+                    .overflow_hidden()
+                    .child(
+                        img(image)
+                            .absolute()
+                            .inset_0()
+                            .size_full()
+                            .object_fit(ObjectFit::Cover)
+                            .opacity(bg_opacity),
                     )
-                });
+                    .child(
+                        div()
+                            .absolute()
+                            .inset_0()
+                            .bg(rgba(app_bg_hex.with_alpha(bg_dim_alpha))),
+                    )
+            });
 
             let content = if sidebar_detached {
+                let sidebar_el = self.sidebar_visible.then(|| self.sidebar(cx));
                 div()
                     .relative()
                     .size_full()
                     .overflow_hidden()
                     .flex()
                     .flex_col()
-                    .bg(rgb(0x0c1322))
-                    .child(self.titlebar(window.is_maximized(), true, false, compact_titlebar, cx))
+                    .bg(rgb(app_bg_hex.as_u32()))
+                    .when_some(bg_layer, |this, layer| this.child(layer))
+                    .child(titlebar_el)
                     .child(
                         div()
                             .relative()
@@ -1761,9 +2720,8 @@ impl Render for SidebarApp {
                             .flex()
                             .flex_row()
                             .w_full()
-                            .bg(rgb(0x0c1322))
                             .child(content)
-                            .when(self.sidebar_visible, |this| {
+                            .when_some(sidebar_el, |this, sidebar_el| {
                                 let animation_id = self.sidebar_animation_id;
                                 let opening = self.sidebar_open;
 
@@ -1773,7 +2731,7 @@ impl Render for SidebarApp {
                                         .top_0()
                                         .left(px(if opening { -SIDEBAR_WIDTH } else { 0.0 }))
                                         .h_full()
-                                        .child(self.sidebar(cx))
+                                        .child(sidebar_el)
                                         .with_animation(
                                             SharedString::from(format!(
                                                 "sidebar-slide-{}",
@@ -1795,29 +2753,26 @@ impl Render for SidebarApp {
                     )
                     .into_any_element()
             } else {
+                let sidebar_el = self.sidebar(cx);
                 div()
                     .relative()
                     .size_full()
                     .overflow_hidden()
                     .flex()
                     .flex_row()
-                    .bg(rgb(0x0c1322))
-                    .child(self.sidebar(cx))
+                    .bg(rgb(app_bg_hex.as_u32()))
+                    .when_some(bg_layer, |this, layer| this.child(layer))
+                    .child(sidebar_el)
                     .child(
                         div()
+                            .relative()
                             .flex_1()
                             .min_w(px(0.0))
                             .h_full()
                             .overflow_hidden()
                             .flex()
                             .flex_col()
-                            .child(self.titlebar(
-                                window.is_maximized(),
-                                false,
-                                false,
-                                compact_titlebar,
-                                cx,
-                            ))
+                            .child(titlebar_el)
                             .child(content),
                     )
                     .into_any_element()
@@ -1887,6 +2842,169 @@ impl Render for SidebarApp {
                             .text_size(px(14.0))
                             .font_family("Be Vietnam Pro")
                             .child(message),
+                    ),
+            )
+        } else {
+            root
+        };
+
+        let root = if let Some(menu) = crate::pin_menu::active(cx) {
+            let theme = ThemeConfig::effective(&self.ui_config);
+            let vp = window.viewport_size();
+            let menu_w = 248.0_f32;
+            let menu_h = 108.0_f32;
+            let left = f32::from(menu.position.x)
+                .min((f32::from(vp.width) - menu_w - 12.0).max(8.0))
+                .max(8.0);
+            let top = f32::from(menu.position.y)
+                .min((f32::from(vp.height) - menu_h - 12.0).max(8.0))
+                .max(8.0);
+            let dest_label = self.ui_config.sidebar.display_label(Tab::TrangCuaToi);
+            let widget_kind = menu.widget;
+            let title_add = menu.title.clone();
+            let title_open = menu.title.clone();
+            let surface = theme.surface_background.as_u32();
+            let app_bg = theme.app_background.as_u32();
+            let border = theme.border_color.as_u32();
+            let accent = theme.primary_accent.as_u32();
+            let text_primary = theme.text_primary.as_u32();
+            let text_secondary = theme.text_secondary.as_u32();
+
+            root.child(
+                div()
+                    .id("pin-context-menu-backdrop")
+                    .occlude()
+                    .absolute()
+                    .inset_0()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|_, _, _, cx| {
+                            crate::pin_menu::clear(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|_, _, _, cx| {
+                            crate::pin_menu::clear(cx);
+                            cx.notify();
+                        }),
+                    )
+                    .child(
+                        div()
+                            .id("pin-context-menu-box")
+                            .occlude()
+                            .absolute()
+                            .left(px(left))
+                            .top(px(top))
+                            .w(px(menu_w))
+                            .p(px(6.0))
+                            .rounded(px(theme.border_radius.min(10.0)))
+                            .bg(rgb(surface))
+                            .border_1()
+                            .border_color(rgb(border))
+                            .font_family(theme.font_family.clone())
+                            .shadow(vec![BoxShadow {
+                                color: rgba(0x00000088).into(),
+                                offset: point(px(0.0), px(8.0)),
+                                blur_radius: px(20.0),
+                                spread_radius: px(0.0),
+                            }])
+                            .flex()
+                            .flex_col()
+                            .gap(px(3.0))
+                            .on_mouse_down(
+                                MouseButton::Left,
+                                cx.listener(|_, _, _, cx| cx.stop_propagation()),
+                            )
+                            .child(
+                                div()
+                                    .px(px(8.0))
+                                    .py(px(4.0))
+                                    .border_b_1()
+                                    .border_color(rgba(theme.border_color.with_alpha(0.6)))
+                                    .text_size(px(11.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .text_color(rgb(text_secondary))
+                                    .overflow_hidden()
+                                    .whitespace_nowrap()
+                                    .text_ellipsis()
+                                    .child(menu.title.clone()),
+                            )
+                            .child(
+                                div()
+                                    .id("pin-menu-add-only")
+                                    .px(px(9.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(app_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.pin_portal_widget_to_dashboard(
+                                                widget_kind,
+                                                title_add.clone(),
+                                                false,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(
+                                        svg()
+                                            .path("lucide-icons/pin-themed.svg")
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .text_color(rgb(accent)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(text_primary))
+                                            .child(format!("Thêm vào {dest_label}")),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .id("pin-menu-add-and-open")
+                                    .px(px(9.0))
+                                    .py(px(7.0))
+                                    .rounded(px(6.0))
+                                    .cursor_pointer()
+                                    .hover(move |s| s.bg(rgb(app_bg)))
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .on_mouse_down(
+                                        MouseButton::Left,
+                                        cx.listener(move |this, _, _, cx| {
+                                            cx.stop_propagation();
+                                            this.pin_portal_widget_to_dashboard(
+                                                widget_kind,
+                                                title_open.clone(),
+                                                true,
+                                                cx,
+                                            );
+                                        }),
+                                    )
+                                    .child(
+                                        svg()
+                                            .path("lucide-icons/layout-dashboard-themed.svg")
+                                            .w(px(14.0))
+                                            .h(px(14.0))
+                                            .text_color(rgb(text_secondary)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_size(px(12.5))
+                                            .text_color(rgb(text_secondary))
+                                            .child(format!("Thêm & mở {dest_label}")),
+                                    ),
+                            ),
                     ),
             )
         } else {

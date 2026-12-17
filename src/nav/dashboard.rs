@@ -9,6 +9,8 @@ use crate::api::auth::{
     AcademicAdvisor, DashboardStats, GpaTrendPoint, PendingService, SchoolAnnouncement,
 };
 use crate::nav::timetable::{LessonStatus, TodayLesson, TodayTimetableSummary};
+use crate::pin_menu::pinnable;
+use crate::ui_config::{PortalWidgetType, surface_rgba};
 
 const PANEL_COLOR: u32 = 0x0f1420;
 const PANEL_BORDER: u32 = 0x1e293b;
@@ -37,19 +39,27 @@ pub fn dashboard(
         .gap(px(16.0))
         .font_family("Be Vietnam Pro")
         .text_color(rgb(0xffffff))
-        .child(header_card(
-            narrow,
-            student_name,
-            student_id,
-            major,
-            student_class,
-            student_photo,
+        .child(pinnable(
+            header_card(
+                narrow,
+                student_name,
+                student_id,
+                major,
+                student_class,
+                student_photo,
+            ),
+            PortalWidgetType::StudentHeader,
+            "Thẻ sinh viên",
         ))
         .child(stats_grid(narrow, stats))
         .when(!stats.announcements.is_empty(), |this| {
-            this.child(announcements_card(
-                stats.announcements_subtitle.as_deref(),
-                &stats.announcements,
+            this.child(pinnable(
+                announcements_card(
+                    stats.announcements_subtitle.as_deref(),
+                    &stats.announcements,
+                ),
+                PortalWidgetType::SchoolAnnouncements,
+                "Thông báo từ nhà trường",
             ))
         })
         .child(
@@ -63,16 +73,32 @@ pub fn dashboard(
                         .flex()
                         .flex_col()
                         .gap(px(16.0))
-                        .child(today_timetable_card(narrow, today_timetable))
-                        .child(pending_services_card(&stats.pending_services)),
+                        .child(pinnable(
+                            today_timetable_card(narrow, today_timetable),
+                            PortalWidgetType::TodayTimetable,
+                            "Thời khóa biểu hôm nay",
+                        ))
+                        .child(pinnable(
+                            pending_services_card(&stats.pending_services),
+                            PortalWidgetType::PendingServices,
+                            "Dịch vụ đang xử lý",
+                        )),
                 )
                 .child(
                     div()
                         .flex()
                         .flex_col()
                         .gap(px(16.0))
-                        .child(advisor_card(stats.advisor.as_ref()))
-                        .child(gpa_trend_card(&stats.gpa_trend)),
+                        .child(pinnable(
+                            advisor_card(stats.advisor.as_ref()),
+                            PortalWidgetType::AcademicAdvisor,
+                            "Cố vấn học tập",
+                        ))
+                        .child(pinnable(
+                            gpa_trend_card(&stats.gpa_trend),
+                            PortalWidgetType::GpaTrend,
+                            "Diễn biến GPA",
+                        )),
                 ),
         )
 }
@@ -86,14 +112,16 @@ fn lucide_icon(icon: Icon, size: f32, color: u32) -> Svg {
         .flex_shrink_0()
 }
 
-fn card_shell() -> gpui::Div {
-    div()
-        .w_full()
-        .min_w(px(0.0))
-        .bg(rgb(PANEL_COLOR))
-        .border_1()
-        .border_color(rgb(PANEL_BORDER))
-        .rounded(px(12.0))
+fn card_shell_opt(framed: bool) -> gpui::Div {
+    let base = div().w_full().min_w(px(0.0));
+    if framed {
+        base.bg(rgba(surface_rgba(PANEL_COLOR)))
+            .border_1()
+            .border_color(rgb(PANEL_BORDER))
+            .rounded(px(12.0))
+    } else {
+        base
+    }
 }
 
 fn card_header(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
@@ -131,6 +159,26 @@ pub(crate) fn header_card(
     student_class: &str,
     student_photo: Option<Arc<Image>>,
 ) -> AnyElement {
+    header_card_with_frame(
+        true,
+        narrow,
+        student_name,
+        student_id,
+        major,
+        student_class,
+        student_photo,
+    )
+}
+
+pub(crate) fn header_card_with_frame(
+    framed: bool,
+    narrow: bool,
+    student_name: &str,
+    student_id: &str,
+    major: &str,
+    student_class: &str,
+    student_photo: Option<Arc<Image>>,
+) -> AnyElement {
     let initials = initials_from_name(student_name);
     let profile_photo = student_photo.map_or_else(
         || {
@@ -160,8 +208,8 @@ pub(crate) fn header_card(
         .filter(|part| !part.trim().is_empty())
         .collect();
 
-    card_shell()
-        .p(px(if narrow { 20.0 } else { 24.0 }))
+    card_shell_opt(framed)
+        .when(framed, |d| d.p(px(if narrow { 20.0 } else { 24.0 })))
         .child(
             div()
                 .flex()
@@ -227,51 +275,89 @@ pub(crate) fn header_card(
         .into_any_element()
 }
 
+pub(crate) fn stat_cumulative_gpa_card(stats: &DashboardStats, framed: bool) -> AnyElement {
+    stat_card(
+        framed,
+        "GPA TÍCH LŨY",
+        stats.cumulative_gpa.as_deref(),
+        Icon::TrendingUp,
+        PRIMARY_COLOR,
+        None,
+        None,
+        None,
+    )
+}
+
+pub(crate) fn stat_accumulated_credits_card(stats: &DashboardStats, framed: bool) -> AnyElement {
+    stat_card(
+        framed,
+        "SỐ TC TÍCH LŨY",
+        stats.accumulated_credits.as_deref(),
+        Icon::BookOpen,
+        ACCENT_COLOR,
+        stats.credits_progress.as_deref(),
+        stats.credits_details.as_deref(),
+        stats.credits_completion_percent,
+    )
+}
+
+pub(crate) fn stat_conduct_score_card(stats: &DashboardStats, framed: bool) -> AnyElement {
+    stat_card(
+        framed,
+        "ĐIỂM RÈN LUYỆN",
+        stats.conduct_score.as_deref(),
+        Icon::Award,
+        SUCCESS_COLOR,
+        None,
+        None,
+        None,
+    )
+}
+
+pub(crate) fn stat_prev_semester_gpa_card(stats: &DashboardStats, framed: bool) -> AnyElement {
+    stat_card(
+        framed,
+        "GPA HỌC KỲ TRƯỚC",
+        stats.previous_semester_gpa.as_deref(),
+        Icon::TrendingUp,
+        WARNING_COLOR,
+        None,
+        None,
+        None,
+    )
+}
+
 fn stats_grid(narrow: bool, stats: &DashboardStats) -> AnyElement {
     div()
         .grid()
         .grid_cols(if narrow { 2 } else { 4 })
         .gap(px(16.0))
-        .child(stat_card(
-            "GPA TÍCH LŨY",
-            stats.cumulative_gpa.as_deref(),
-            Icon::TrendingUp,
-            PRIMARY_COLOR,
-            None,
-            None,
-            None,
+        .child(pinnable(
+            stat_cumulative_gpa_card(stats, true),
+            PortalWidgetType::StatCumulativeGpa,
+            "GPA Tích lũy",
         ))
-        .child(stat_card(
-            "SỐ TC TÍCH LŨY",
-            stats.accumulated_credits.as_deref(),
-            Icon::BookOpen,
-            ACCENT_COLOR,
-            stats.credits_progress.as_deref(),
-            stats.credits_details.as_deref(),
-            stats.credits_completion_percent,
+        .child(pinnable(
+            stat_accumulated_credits_card(stats, true),
+            PortalWidgetType::StatAccumulatedCredits,
+            "Số TC Tích lũy",
         ))
-        .child(stat_card(
-            "ĐIỂM RÈN LUYỆN",
-            stats.conduct_score.as_deref(),
-            Icon::Award,
-            SUCCESS_COLOR,
-            None,
-            None,
-            None,
+        .child(pinnable(
+            stat_conduct_score_card(stats, true),
+            PortalWidgetType::StatConductScore,
+            "Điểm rèn luyện",
         ))
-        .child(stat_card(
-            "GPA HỌC KỲ TRƯỚC",
-            stats.previous_semester_gpa.as_deref(),
-            Icon::TrendingUp,
-            WARNING_COLOR,
-            None,
-            None,
-            None,
+        .child(pinnable(
+            stat_prev_semester_gpa_card(stats, true),
+            PortalWidgetType::StatPrevSemesterGpa,
+            "GPA Học kỳ trước",
         ))
         .into_any_element()
 }
 
+#[allow(clippy::too_many_arguments)]
 fn stat_card(
+    framed: bool,
     label: &str,
     value: Option<&str>,
     icon: Icon,
@@ -283,8 +369,8 @@ fn stat_card(
     let display_value = value.unwrap_or("Chưa có dữ liệu");
     let is_placeholder = display_value.eq_ignore_ascii_case("Chưa có dữ liệu");
 
-    card_shell()
-        .p(px(20.0))
+    card_shell_opt(framed)
+        .when(framed, |d| d.p(px(20.0)))
         .flex()
         .flex_col()
         .justify_between()
@@ -380,13 +466,24 @@ fn stat_card(
         .into_any_element()
 }
 
-fn announcements_card(subtitle: Option<&str>, announcements: &[SchoolAnnouncement]) -> AnyElement {
+pub(crate) fn announcements_card(
+    subtitle: Option<&str>,
+    announcements: &[SchoolAnnouncement],
+) -> AnyElement {
+    announcements_card_with_frame(true, subtitle, announcements)
+}
+
+pub(crate) fn announcements_card_with_frame(
+    framed: bool,
+    subtitle: Option<&str>,
+    announcements: &[SchoolAnnouncement],
+) -> AnyElement {
     let subtitle_text = subtitle
         .map(str::to_owned)
         .unwrap_or_else(|| format!("{} thông báo đang hiệu lực.", announcements.len()));
 
-    card_shell()
-        .p(px(16.0))
+    card_shell_opt(framed)
+        .when(framed, |d| d.p(px(16.0)))
         .flex()
         .flex_col()
         .gap(px(12.0))
@@ -469,19 +566,28 @@ fn announcement_article(item: &SchoolAnnouncement) -> AnyElement {
         .into_any_element()
 }
 
-fn today_timetable_card(narrow: bool, summary: &TodayTimetableSummary) -> AnyElement {
+pub(crate) fn today_timetable_card(narrow: bool, summary: &TodayTimetableSummary) -> AnyElement {
+    today_timetable_card_with_frame(true, narrow, summary)
+}
+
+pub(crate) fn today_timetable_card_with_frame(
+    framed: bool,
+    narrow: bool,
+    summary: &TodayTimetableSummary,
+) -> AnyElement {
     let badge_text = if summary.loading && !summary.loaded {
         "Đang tải...".to_owned()
     } else {
         format!("{} buổi", summary.lessons.len())
     };
 
-    card_shell()
+    card_shell_opt(framed)
         .flex()
         .flex_col()
         .child(
             div()
-                .p(px(16.0))
+                .when(framed, |d| d.p(px(16.0)))
+                .when(!framed, |d| d.pb(px(12.0)))
                 .flex()
                 .items_start()
                 .justify_between()
@@ -507,8 +613,7 @@ fn today_timetable_card(narrow: bool, summary: &TodayTimetableSummary) -> AnyEle
         )
         .child(
             div()
-                .px(px(20.0))
-                .pb(px(20.0))
+                .when(framed, |d| d.px(px(20.0)).pb(px(20.0)))
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
@@ -680,15 +785,27 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
         .into_any_element()
 }
 
-fn pending_services_card(services: &[PendingService]) -> AnyElement {
-    card_shell()
+pub(crate) fn pending_services_card(services: &[PendingService]) -> AnyElement {
+    pending_services_card_with_frame(true, services)
+}
+
+pub(crate) fn pending_services_card_with_frame(
+    framed: bool,
+    services: &[PendingService],
+) -> AnyElement {
+    card_shell_opt(framed)
         .flex()
         .flex_col()
-        .child(div().p(px(16.0)).child(card_header(
-            Icon::Inbox,
-            "Dịch vụ đang xử lý",
-            "Các phiếu yêu cầu chưa hoàn tất.",
-        )))
+        .child(
+            div()
+                .when(framed, |d| d.p(px(16.0)))
+                .when(!framed, |d| d.pb(px(10.0)))
+                .child(card_header(
+                    Icon::Inbox,
+                    "Dịch vụ đang xử lý",
+                    "Các phiếu yêu cầu chưa hoàn tất.",
+                )),
+        )
         .child(
             div()
                 .when(services.is_empty(), |this| {
@@ -752,9 +869,16 @@ fn pending_services_card(services: &[PendingService]) -> AnyElement {
         .into_any_element()
 }
 
-fn advisor_card(advisor: Option<&AcademicAdvisor>) -> AnyElement {
-    card_shell()
-        .p(px(16.0))
+pub(crate) fn advisor_card(advisor: Option<&AcademicAdvisor>) -> AnyElement {
+    advisor_card_with_frame(true, advisor)
+}
+
+pub(crate) fn advisor_card_with_frame(
+    framed: bool,
+    advisor: Option<&AcademicAdvisor>,
+) -> AnyElement {
+    card_shell_opt(framed)
+        .when(framed, |d| d.p(px(16.0)))
         .flex()
         .flex_col()
         .gap(px(14.0))
@@ -832,9 +956,13 @@ fn advisor_card(advisor: Option<&AcademicAdvisor>) -> AnyElement {
         .into_any_element()
 }
 
-fn gpa_trend_card(points: &[GpaTrendPoint]) -> AnyElement {
-    card_shell()
-        .p(px(16.0))
+pub(crate) fn gpa_trend_card(points: &[GpaTrendPoint]) -> AnyElement {
+    gpa_trend_card_with_frame(true, points)
+}
+
+pub(crate) fn gpa_trend_card_with_frame(framed: bool, points: &[GpaTrendPoint]) -> AnyElement {
+    card_shell_opt(framed)
+        .when(framed, |d| d.p(px(16.0)))
         .flex()
         .flex_col()
         .gap(px(14.0))
