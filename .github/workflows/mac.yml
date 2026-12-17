@@ -1,48 +1,36 @@
-name: Build Mac DMG
+name: Build macOS
 
-on: [workflow_dispatch]
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
+
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Release Binary
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
         run: cargo build --release
 
-      - name: Create .app Bundle and .dmg
+      - name: Create DMG
         run: |
-          APP_NAME="uit-portal"
-          mkdir -p "${APP_NAME}.app/Contents/MacOS"
-          cp "target/release/${APP_NAME}" "${APP_NAME}.app/Contents/MacOS/"
-          chmod +x "${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
+          mkdir -p dmg
+          cp target/release/UITClient dmg/UITClient
+          hdiutil create \
+            -volname "UITClient" \
+            -srcfolder dmg \
+            -ov \
+            -format UDZO \
+            UITClient.dmg
 
-          cat <<EOF > "${APP_NAME}.app/Contents/Info.plist"
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
-          <plist version="1.0">
-          <dict>
-            <key>CFBundleExecutable</key>
-            <string>${APP_NAME}</string>
-            <key>CFBundleIdentifier</key>
-            <string>com.example.${APP_NAME}</string>
-            <key>CFBundleName</key>
-            <string>${APP_NAME}</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
-          </dict>
-          </plist>
-          EOF
-
-          mkdir -p dmg_stage
-          cp -R "${APP_NAME}.app" dmg_stage/
-          ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "${APP_NAME}" -srcfolder dmg_stage -ov -format UDZO "${APP_NAME}.dmg"
-
-      - name: Upload DMG
-        uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v4
         with:
-          name: mac-dmg
-          path: uit-portal.dmg
+          name: UITClient-macos
+          path: UITClient.dmg
