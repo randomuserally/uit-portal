@@ -15,7 +15,6 @@ const BASE: &str = "https://portal.uit.edu.vn";
 /// Empty when the tab has no usable read-only endpoint.
 pub fn endpoints(tab: Tab) -> &'static [&'static str] {
     match tab {
-        Tab::ThongBao => &["/api/public/announcements?page=1&limit=30"],
         Tab::HoanThiVaThiLai => &["/api/sinh-vien/hoan-thi"],
         Tab::PhucKhaoDiem => &["/api/sinh-vien/phuc-khao"],
         Tab::GiayXacNhan => &["/api/sinh-vien/giay-xac-nhan"],
@@ -39,7 +38,8 @@ pub fn endpoints(tab: Tab) -> &'static [&'static str] {
 }
 
 pub fn handles(tab: Tab) -> bool {
-    !endpoints(tab).is_empty()
+    // The notices tab has its own paged loader (`api::announcements`).
+    tab == Tab::ThongBao || !endpoints(tab).is_empty()
 }
 
 pub async fn fetch(tab: Tab) -> Result<Vec<Value>> {

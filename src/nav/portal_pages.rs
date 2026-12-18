@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use anyhow::anyhow;
-use chrono::{Local, NaiveDate};
+use chrono::{Datelike, Local, NaiveDate};
 use gpui::{
     div, img, prelude::*, px, relative, rgb, rgba, Context, FontStyle, HighlightStyle, Image,
     ImageFormat, InteractiveText, IntoElement, ObjectFit, Render, StyledText, UnderlineStyle,
@@ -14,6 +14,7 @@ use gpui::{
 };
 use serde_json::Value;
 
+use crate::api::announcements;
 use crate::api::article::{self, Article, Block, Run};
 use crate::api::{auth, portal_pages};
 use crate::tabs::Tab;
@@ -127,15 +128,16 @@ fn table(headers: &[&str], weights: &[f32], rows: Vec<Vec<Cell>>) -> Table {
     }
 }
 
-/// One entry of a news-style list (announcements).
+/// One announcement in the notices list.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FeedItem {
     pub title: String,
-    pub link: Option<String>,
     pub slug: Option<String>,
-    pub tags: Vec<String>,
+    /// `(slug, name)` of each category.
+    pub tags: Vec<(String, String)>,
     pub meta: Option<String>,
-    pub date: String,
+    pub day: Option<NaiveDate>,
+    pub time: String,
     pub featured: bool,
 }
 
@@ -150,7 +152,6 @@ pub struct Section {
     pub tables: Vec<Table>,
     /// Arrays whose field names were unknown when the API was inspected: label/value chips.
     pub items: Vec<Vec<(String, String)>>,
-    pub feed: Vec<FeedItem>,
     /// Shown when the section has nothing else to show.
     pub empty: Option<String>,
 }
@@ -160,7 +161,6 @@ impl Section {
         self.stats.is_empty()
             && self.rows.is_empty()
             && self.items.is_empty()
-            && self.feed.is_empty()
             && self.tables.iter().all(|t| t.rows.is_empty())
     }
 }
@@ -283,65 +283,70 @@ fn kv(v: &Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
 
 // ---- Exam schedule ------------------------------------------------------------------------
 
-/// ISO timestamps become `dd/mm/yyyy HH:MM`; anything else is shown as it came.
-fn when(v: &Value) -> String {
-    let raw = text(v);
-    chrono::DateTime::parse_from_rfc3339(&raw).map_or(raw, |d| {
-        d.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string()
-    })
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
-/// School announcements (public list). Titles open the article in the browser.
-fn announcement_sections(v: &Value) -> Vec<Section> {
-    let Some(items) = v["items"].as_array() else {
-        return vec![Section {
-            note: Some("Không đọc được danh sách thông báo từ cổng.".into()),
-            ..section("Thông báo của trường")
-        }];
-    };
+/// Items and (when given) the total count from one page of `/api/public/announcements`.
+fn parse_feed(v: &Value) -> Option<(Vec<FeedItem>, Option<u64>)> {
+    let items = v["items"].as_array()?;
     let feed = items
         .iter()
         .map(|i| {
             let slug = i["slug"].as_str().unwrap_or("");
-            // Only plain slugs are turned into links, so an odd value can never alter the URL.
-            let link = (!slug.is_empty()
+            // Only plain slugs are kept, so an odd value can never alter the article URL.
+            let slug = (!slug.is_empty()
                 && slug
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.%".contains(&b)))
-            .then(|| format!("https://portal.uit.edu.vn/bai-viet/{slug}"));
+            .then(|| slug.to_owned());
+            let when =
+                chrono::DateTime::parse_from_rfc3339(i["publish_date"].as_str().unwrap_or(""))
+                    .ok()
+                    .map(|d| d.with_timezone(&Local).naive_local());
             FeedItem {
                 title: text(&i["title"]),
-                slug: link.as_ref().map(|_| slug.to_owned()),
-                link,
-                tags: i["category_names"]
-                    .as_array()
-                    .map(|a| {
-                        a.iter()
-                            .filter_map(Value::as_str)
-                            .map(str::to_owned)
-                            .collect()
-                    })
-                    .unwrap_or_default(),
+                slug,
+                tags: strings(&i["category_slugs"])
+                    .into_iter()
+                    .zip(strings(&i["category_names"]))
+                    .collect(),
                 meta: note(i, "department_name"),
-                date: when(&i["publish_date"]),
+                day: when.map(|d| d.date()),
+                time: when.map_or_else(String::new, |d| d.format("%H:%M").to_string()),
                 featured: i["is_featured"].as_bool() == Some(true),
             }
         })
         .collect();
-    let mut stats = vec![];
-    if !items.is_empty() {
-        stats.push(("Đang hiển thị".to_owned(), items.len().to_string()));
-        if let Some(total) = v["total"].as_u64() {
-            stats.push(("Tổng số bài".to_owned(), total.to_string()));
-        }
+    Some((feed, v["total"].as_u64()))
+}
+
+fn weekday_vi(d: chrono::Weekday) -> &'static str {
+    use chrono::Weekday::*;
+    match d {
+        Mon => "Thứ Hai",
+        Tue => "Thứ Ba",
+        Wed => "Thứ Tư",
+        Thu => "Thứ Năm",
+        Fri => "Thứ Sáu",
+        Sat => "Thứ Bảy",
+        Sun => "Chủ nhật",
     }
-    vec![Section {
-        note: Some("Nhấn vào một bài để đọc chi tiết.".into()),
-        stats,
-        feed,
-        empty: Some("Chưa có thông báo nào.".into()),
-        ..section("Thông báo của trường")
-    }]
+}
+
+fn day_label(day: NaiveDate, today: NaiveDate) -> String {
+    match (today - day).num_days() {
+        0 => "Hôm nay".to_owned(),
+        1 => "Hôm qua".to_owned(),
+        _ => format!("{}, {}", weekday_vi(day.weekday()), day.format("%d/%m/%Y")),
+    }
 }
 
 fn exam_kind(code: &str) -> String {
@@ -564,7 +569,6 @@ pub fn sections_at(tab: Tab, data: &[Value], today: NaiveDate) -> Vec<Section> {
         return Vec::new();
     };
     let mut out = match tab {
-        Tab::ThongBao => announcement_sections(v),
         Tab::HoanThiVaThiLai => vec![
             Section {
                 note: note(v, "eligible.title_register"),
@@ -1023,11 +1027,50 @@ pub struct PortalPage {
     tab: Tab,
     tabs: HashMap<Tab, TabState>,
     palette: Palette,
-    /// Selected category chip of the announcement feed (`None` = all).
-    tag_filter: Option<String>,
+    notices: NoticeFeed,
     article: Option<ArticleView>,
     /// Downloaded article images by URL (kept until logout).
     images: HashMap<String, ImageState>,
+}
+
+#[derive(Default)]
+struct NoticeFeed {
+    items: Vec<FeedItem>,
+    total: Option<u64>,
+    page: u32,
+    /// Size of the last page received (decides "load more" when the total is unknown).
+    last_len: usize,
+    /// Selected category slug (`None` = all); filtering is done by the server.
+    category: Option<String>,
+    /// `(slug, name)` chips, most frequent first.
+    categories: Vec<(String, String)>,
+    loading: bool,
+    error: Option<String>,
+    request_id: u64,
+}
+
+impl NoticeFeed {
+    fn has_more(&self) -> bool {
+        match self.total {
+            Some(total) => (self.items.len() as u64) < total,
+            None => self.last_len >= announcements::PAGE_SIZE as usize,
+        }
+    }
+
+    /// Keeps the chip list stable while filtering: it is rebuilt only from unfiltered pages.
+    fn update_categories(&mut self, rebuild: bool) {
+        if rebuild {
+            let mut counts: Vec<((String, String), usize)> = Vec::new();
+            for tag in self.items.iter().flat_map(|i| &i.tags) {
+                match counts.iter_mut().find(|(t, _)| t == tag) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((tag.clone(), 1)),
+                }
+            }
+            counts.sort_by(|a, b| b.1.cmp(&a.1));
+            self.categories = counts.into_iter().map(|(t, _)| t).take(12).collect();
+        }
+    }
 }
 
 enum ImageState {
@@ -1056,7 +1099,7 @@ impl PortalPage {
             tab: Tab::default(),
             tabs: HashMap::new(),
             palette: Palette::default(),
-            tag_filter: None,
+            notices: NoticeFeed::default(),
             article: None,
             images: HashMap::new(),
         }
@@ -1068,16 +1111,18 @@ impl PortalPage {
     }
 
     pub fn is_loading(&self) -> bool {
-        self.tabs.values().any(|s| s.loading)
+        self.notices.loading || self.tabs.values().any(|s| s.loading)
     }
 
     /// Show `tab` and (re)load its data.
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
-        if self.tab != tab {
-            self.tag_filter = None;
-        }
         self.tab = tab;
         self.article = None;
+        if tab == Tab::ThongBao {
+            self.notices.category = None;
+            self.load_notices(true, cx);
+            return;
+        }
         let state = self.tabs.entry(tab).or_default();
         if state.loading {
             cx.notify();
@@ -1163,6 +1208,75 @@ impl PortalPage {
         .detach();
     }
 
+    fn load_notices(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let feed = &mut self.notices;
+        if feed.loading && !reset {
+            return;
+        }
+        if reset {
+            feed.items.clear();
+            feed.total = None;
+            feed.page = 0;
+            feed.last_len = 0;
+        }
+        feed.loading = true;
+        feed.error = None;
+        feed.request_id = feed.request_id.wrapping_add(1);
+        let (request_id, page, category) = (feed.request_id, feed.page + 1, feed.category.clone());
+        cx.notify();
+        let receiver =
+            auth::run_on_tokio(
+                async move { announcements::fetch(category.as_deref(), page).await },
+            );
+        cx.spawn(async move |this, cx| {
+            let result = match receiver {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("portal network worker stopped unexpectedly"))),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let feed = &mut this.notices;
+                if feed.request_id != request_id {
+                    return;
+                }
+                feed.loading = false;
+                let parsed = result.and_then(|v| {
+                    parse_feed(&v)
+                        .ok_or_else(|| anyhow!("Không đọc được danh sách thông báo từ cổng."))
+                });
+                match parsed {
+                    Ok((items, total)) => {
+                        feed.page = page;
+                        feed.last_len = items.len();
+                        if total.is_some() {
+                            feed.total = total;
+                        }
+                        for item in items {
+                            let seen = item.slug.is_some()
+                                && feed.items.iter().any(|x| x.slug == item.slug);
+                            if !seen {
+                                feed.items.push(item);
+                            }
+                        }
+                        let rebuild = feed.category.is_none() && page == 1;
+                        feed.update_categories(rebuild);
+                    }
+                    Err(error) => feed.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_notice_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        if self.notices.category != category {
+            self.notices.category = category;
+            self.load_notices(true, cx);
+        }
+    }
+
     fn load_images(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
         for url in urls {
             if self.images.contains_key(&url) {
@@ -1207,6 +1321,7 @@ impl PortalPage {
         self.tabs.clear();
         self.article = None;
         self.images.clear();
+        self.notices = NoticeFeed::default();
         cx.notify();
     }
 }
@@ -1374,149 +1489,6 @@ fn tag_chip(p: Palette, label: &str) -> gpui::Div {
         .text_size(px(11.0))
         .text_color(rgb(p.text))
         .child(label.to_owned())
-}
-
-fn render_feed(
-    p: Palette,
-    feed: &[FeedItem],
-    filter: &Option<String>,
-    cx: &mut Context<PortalPage>,
-) -> gpui::Div {
-    let mut counts: Vec<(String, usize)> = Vec::new();
-    for tag in feed.iter().flat_map(|f| &f.tags) {
-        match counts.iter_mut().find(|(t, _)| t == tag) {
-            Some((_, n)) => *n += 1,
-            None => counts.push((tag.clone(), 1)),
-        }
-    }
-    counts.sort_by(|a, b| b.1.cmp(&a.1));
-    counts.truncate(8);
-
-    let chip = |id: String, label: String, value: Option<String>, cx: &mut Context<PortalPage>| {
-        let active = *filter == value;
-        div()
-            .id(gpui::SharedString::from(id))
-            .px(px(12.0))
-            .py(px(5.0))
-            .rounded(px(999.0))
-            .border_1()
-            .border_color(rgb(if active { p.accent } else { p.border }))
-            .bg(rgb(if active { p.accent } else { p.tile }))
-            .text_color(rgb(if active { p.on_accent } else { p.text }))
-            .text_size(px(12.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| {
-                this.tag_filter = value.clone();
-                cx.notify();
-            }))
-            .child(label)
-    };
-    let mut chips = vec![chip(
-        "feed-tag-all".into(),
-        format!("Tất cả ({})", feed.len()),
-        None,
-        cx,
-    )];
-    for (i, (tag, n)) in counts.into_iter().enumerate() {
-        chips.push(chip(
-            format!("feed-tag-{i}"),
-            format!("{tag} ({n})"),
-            Some(tag),
-            cx,
-        ));
-    }
-
-    let shown: Vec<&FeedItem> = feed
-        .iter()
-        .filter(|f| filter.as_ref().is_none_or(|t| f.tags.contains(t)))
-        .collect();
-    div()
-        .w_full()
-        .flex()
-        .flex_col()
-        .gap(px(10.0))
-        .child(div().flex().flex_wrap().gap(px(8.0)).children(chips))
-        .children(shown.into_iter().enumerate().map(|(i, f)| {
-            let row =
-                div()
-                    .id(gpui::SharedString::from(format!("feed-item-{i}")))
-                    .w_full()
-                    .flex()
-                    .items_start()
-                    .justify_between()
-                    .gap(px(14.0))
-                    .p(px(14.0))
-                    .bg(rgb(p.tile))
-                    .border_1()
-                    .border_color(rgb(if f.featured { p.accent } else { p.border }))
-                    .rounded(px(8.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w(px(0.0))
-                            .flex()
-                            .flex_col()
-                            .gap(px(6.0))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(8.0))
-                                    .children(f.featured.then(|| badge(p, "Nổi bật", Tone::Warn)))
-                                    .child(
-                                        div()
-                                            .text_size(px(14.0))
-                                            .font_weight(gpui::FontWeight::SEMIBOLD)
-                                            .child(f.title.clone()),
-                                    ),
-                            )
-                            .when(!f.tags.is_empty(), |d| {
-                                d.child(
-                                    div()
-                                        .flex()
-                                        .flex_wrap()
-                                        .gap(px(6.0))
-                                        .children(f.tags.iter().map(|t| tag_chip(p, t))),
-                                )
-                            })
-                            .children(f.meta.clone().map(|m| {
-                                div().text_size(px(12.0)).text_color(rgb(p.muted)).child(m)
-                            })),
-                    )
-                    .child(
-                        div()
-                            .flex_shrink_0()
-                            .text_size(px(12.0))
-                            .text_color(rgb(p.muted))
-                            .child(f.date.clone()),
-                    );
-            match &f.slug {
-                Some(slug) => {
-                    let (slug, title) = (slug.clone(), f.title.clone());
-                    row.cursor_pointer()
-                        .hover(|s| s.bg(rgb(p.border)))
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.open_article(slug.clone(), title.clone(), cx)
-                        }))
-                        .into_any_element()
-                }
-                None => row.into_any_element(),
-            }
-        }))
-        .when(shown_is_empty(feed, filter), |d| {
-            d.child(
-                div()
-                    .text_size(px(13.0))
-                    .text_color(rgb(p.muted))
-                    .child("Không có bài nào trong mục này."),
-            )
-        })
-}
-
-fn shown_is_empty(feed: &[FeedItem], filter: &Option<String>) -> bool {
-    filter
-        .as_ref()
-        .is_some_and(|t| !feed.iter().any(|f| f.tags.contains(t)))
 }
 
 fn rich_text(p: Palette, id: usize, runs: &[Run]) -> gpui::AnyElement {
@@ -1783,6 +1755,205 @@ fn render_article(
         }))
 }
 
+fn render_notices(
+    p: Palette,
+    feed: &NoticeFeed,
+    cx: &mut Context<PortalPage>,
+) -> gpui::Stateful<gpui::Div> {
+    let button = |id: &'static str, label: String| {
+        div()
+            .id(id)
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(rgb(p.tile))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_size(px(13.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.border)))
+            .child(label)
+    };
+    let status = if feed.loading {
+        Some(("Đang tải thông báo...".to_owned(), p.muted))
+    } else if let Some(e) = &feed.error {
+        Some((e.clone(), p.bad))
+    } else {
+        Some((
+            match feed.total {
+                Some(t) => format!("Đang hiển thị {} / {t} bài", feed.items.len()),
+                None => format!("Đang hiển thị {} bài", feed.items.len()),
+            },
+            p.muted,
+        ))
+    };
+
+    let chip = |id: String, label: String, value: Option<String>, cx: &mut Context<PortalPage>| {
+        let active = feed.category == value;
+        div()
+            .id(gpui::SharedString::from(id))
+            .px(px(12.0))
+            .py(px(5.0))
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(rgb(if active { p.accent } else { p.border }))
+            .bg(rgb(if active { p.accent } else { p.tile }))
+            .text_color(rgb(if active { p.on_accent } else { p.text }))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.set_notice_category(value.clone(), cx)),
+            )
+            .child(label)
+    };
+    let mut chips = vec![chip("notice-tag-all".into(), "Tất cả".into(), None, cx)];
+    for (i, (slug, name)) in feed.categories.iter().enumerate() {
+        chips.push(chip(
+            format!("notice-tag-{i}"),
+            name.clone(),
+            Some(slug.clone()),
+            cx,
+        ));
+    }
+
+    let today = Local::now().date_naive();
+    let mut rows: Vec<gpui::AnyElement> = Vec::new();
+    let mut last_day: Option<Option<NaiveDate>> = None;
+    for (i, f) in feed.items.iter().enumerate() {
+        if last_day != Some(f.day) {
+            last_day = Some(f.day);
+            rows.push(
+                div()
+                    .pt(px(if rows.is_empty() { 0.0 } else { 8.0 }))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(
+                        f.day
+                            .map_or_else(|| "Không rõ ngày".to_owned(), |d| day_label(d, today)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let extra = f.tags.len().saturating_sub(3);
+        let row = div()
+            .id(gpui::SharedString::from(format!("notice-{i}")))
+            .w_full()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(14.0))
+            .px(px(14.0))
+            .py(px(11.0))
+            .bg(rgb(p.tile))
+            .border_1()
+            .border_color(rgb(if f.featured { p.accent } else { p.border }))
+            .rounded(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .children(f.featured.then(|| badge(p, "Nổi bật", Tone::Warn)))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(f.title.clone()),
+                            ),
+                    )
+                    .when(!f.tags.is_empty() || f.meta.is_some(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(f.tags.iter().take(3).map(|(_, n)| tag_chip(p, n)))
+                                .children((extra > 0).then(|| tag_chip(p, &format!("+{extra}"))))
+                                .children(f.meta.clone().map(|m| {
+                                    div().text_size(px(12.0)).text_color(rgb(p.muted)).child(m)
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
+                    .text_color(rgb(p.muted))
+                    .child(f.time.clone()),
+            );
+        rows.push(match &f.slug {
+            Some(slug) => {
+                let (slug, title) = (slug.clone(), f.title.clone());
+                row.cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.border)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_article(slug.clone(), title.clone(), cx)
+                    }))
+                    .into_any_element()
+            }
+            None => row.into_any_element(),
+        });
+    }
+    let more = feed.has_more() && !feed.items.is_empty();
+    let empty = !feed.loading && feed.error.is_none() && feed.items.is_empty();
+
+    div()
+        .id("portal-notices")
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .font_family("Be Vietnam Pro")
+        .text_color(rgb(p.text))
+        .child(
+            card(p)
+                .child(
+                    div()
+                        .text_size(px(20.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("Thông báo"),
+                )
+                .children(status.map(|(msg, color)| {
+                    div().text_size(px(13.0)).text_color(rgb(color)).child(msg)
+                })),
+        )
+        .child(
+            card(p)
+                .child(div().flex().flex_wrap().gap(px(8.0)).children(chips))
+                .children(rows)
+                .children(empty.then(|| {
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(p.muted))
+                        .child("Không có thông báo nào.")
+                }))
+                .children(more.then(|| {
+                    div().flex().justify_center().pt(px(6.0)).child(
+                        button(
+                            "notice-more",
+                            if feed.loading {
+                                "Đang tải...".into()
+                            } else {
+                                "Tải thêm".into()
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load_notices(false, cx))),
+                    )
+                })),
+        )
+}
+
 fn render_section(p: Palette, s: &Section) -> gpui::Div {
     card(p)
         .child(
@@ -1866,7 +2037,9 @@ impl Render for PortalPage {
         if let Some(view) = &self.article {
             return render_article(p, view, &self.images, cx).into_any_element();
         }
-        let filter = self.tag_filter.clone();
+        if self.tab == Tab::ThongBao {
+            return render_notices(p, &self.notices, cx).into_any_element();
+        }
         let state = self.tabs.get(&self.tab);
         let status = match state {
             Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), p.muted)),
@@ -1899,11 +2072,7 @@ impl Render for PortalPage {
                     .and_then(|s| s.sections.as_ref())
                     .into_iter()
                     .flatten()
-                    .map(|s| {
-                        render_section(p, s).children(
-                            (!s.feed.is_empty()).then(|| render_feed(p, &s.feed, &filter, cx)),
-                        )
-                    }),
+                    .map(|s| render_section(p, s)),
             )
             .into_any_element()
     }
@@ -1950,25 +2119,42 @@ mod tests {
     }
 
     #[test]
-    fn announcements_link_to_articles_and_reject_odd_slugs() {
+    fn feed_items_carry_slug_tags_day_and_reject_odd_slugs() {
         let v = json!({"total": 40, "items": [
-            {"slug": "thong-bao-1", "title": "Nghỉ lớp A", "category_names": ["Nghỉ - Bù", "ĐHCQ"], "department_name": "", "publish_date": "2026-12-18T04:56:34Z", "is_featured": true},
-            {"slug": "a/../b?x=1", "title": "Bài lạ", "category_names": [], "publish_date": "bad"}]});
-        let s = &announcement_sections(&v)[0];
-        let f = &s.feed;
-        assert_eq!(f[0].title, "Nghỉ lớp A");
-        assert!(f[0].featured);
-        assert_eq!(f[0].tags, vec!["Nghỉ - Bù".to_owned(), "ĐHCQ".to_owned()]);
-        assert_eq!(f[0].meta, None);
-        assert_eq!(
-            f[0].link.as_deref(),
-            Some("https://portal.uit.edu.vn/bai-viet/thong-bao-1")
-        );
-        assert_eq!(f[1].link, None);
-        assert_eq!(f[1].date, "bad");
-        assert_eq!(s.stats[1], ("Tổng số bài".to_owned(), "40".to_owned()));
-        assert!(announcement_sections(&json!({"items": []}))[0].is_empty());
-        assert!(announcement_sections(&json!({}))[0].note.is_some());
+            {"slug": "thong-bao-1", "title": "Nghỉ lớp A", "category_slugs": ["nghi-bu", "dhcq"], "category_names": ["Nghỉ - Bù", "ĐHCQ"], "department_name": "", "publish_date": "2026-12-18T04:56:34Z", "is_featured": true},
+            {"slug": "a/../b?x=1", "title": "Bài lạ", "category_slugs": [], "category_names": [], "publish_date": "bad"}]});
+        let (items, total) = parse_feed(&v).unwrap();
+        assert_eq!(total, Some(40));
+        assert_eq!(items[0].slug.as_deref(), Some("thong-bao-1"));
+        assert_eq!(items[0].tags[1], ("dhcq".to_owned(), "ĐHCQ".to_owned()));
+        assert!(items[0].featured && items[0].meta.is_none());
+        assert!(items[0].day.is_some() && items[0].time.len() == 5);
+        assert_eq!(items[1].slug, None);
+        assert_eq!((items[1].day, items[1].time.as_str()), (None, ""));
+        assert!(parse_feed(&json!({})).is_none());
+    }
+
+    #[test]
+    fn day_labels_are_relative_then_dated() {
+        let today = day("2026-12-18");
+        assert_eq!(day_label(today, today), "Hôm nay");
+        assert_eq!(day_label(day("2026-12-17"), today), "Hôm qua");
+        assert_eq!(day_label(day("2026-12-14"), today), "Thứ Hai, 14/12/2026");
+    }
+
+    #[test]
+    fn notice_feed_knows_when_more_pages_exist() {
+        let mut f = NoticeFeed::default();
+        f.items = vec![FeedItem::default(); 20];
+        f.total = Some(35);
+        assert!(f.has_more());
+        f.total = Some(20);
+        assert!(!f.has_more());
+        f.total = None;
+        f.last_len = 20;
+        assert!(f.has_more());
+        f.last_len = 7;
+        assert!(!f.has_more());
     }
 
     #[test]

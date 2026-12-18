@@ -67,6 +67,7 @@ pub struct LoadedImage {
     pub bytes: Vec<u8>,
     pub format: image::ImageFormat,
     pub width: u32,
+    #[allow(dead_code)] // kept with `width` for callers that need the aspect ratio
     pub height: u32,
 }
 
