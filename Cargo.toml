@@ -35,3 +35,6 @@ winres = "0.1.12"
 name = "UITClient"
 identifier = "xyz.theajax.uitclient"
 icon = ["assets/icon.png"]
+
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }

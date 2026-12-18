@@ -450,7 +450,7 @@ pub fn clear_session() -> Result<()> {
 
 pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSession> {
     let jar = Arc::new(Jar::default());
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .cookie_provider(jar.clone())
         .redirect(Policy::limited(10))
         .timeout(Duration::from_secs(20))
@@ -501,7 +501,7 @@ pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSessio
     fields.insert("username".to_owned(), username.to_owned());
     fields.insert("password".to_owned(), password.to_owned());
 
-    client
+    let submitted = client
         .post(action_url)
         .form(&fields)
         .send()
@@ -509,26 +509,45 @@ pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSessio
         .context("could not submit the portal login form")?;
 
     let home_url = Url::parse(HOME_URL)?;
-    let verify_client = Client::builder()
+    let verify_client = crate::api::http_client()
         .cookie_provider(jar.clone())
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
         .context("could not create the portal session verifier")?;
-    let response = verify_client
-        .get(home_url.clone())
-        .send()
-        .await
-        .context("could not verify the portal session")?;
-    if response.status().as_u16() != 200 {
-        bail!("{INVALID_CREDENTIALS_MESSAGE}");
-    }
 
-    let html = response
-        .text()
-        .await
-        .context("could not read the portal home page")?;
-    let mut profile = extract_student_profile(&html)?;
+    // A successful login already redirects to the home page; reuse that response instead of
+    // rendering the page a second time. Anything else (e.g. the login form again) falls back to
+    // an explicit check below.
+    let landed_home = submitted.status().is_success()
+        && submitted.url().host_str() == home_url.host_str()
+        && submitted.url().path() == home_url.path();
+    let reused = if landed_home {
+        match submitted.text().await {
+            Ok(html) => extract_student_profile(&html).ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
+    let mut profile = match reused {
+        Some(profile) => profile,
+        None => {
+            let response = verify_client
+                .get(home_url.clone())
+                .send()
+                .await
+                .context("could not verify the portal session")?;
+            if response.status().as_u16() != 200 {
+                bail!("{INVALID_CREDENTIALS_MESSAGE}");
+            }
+            let html = response
+                .text()
+                .await
+                .context("could not read the portal home page")?;
+            extract_student_profile(&html)?
+        }
+    };
     profile.photo = fetch_profile_photo(&verify_client, None).await;
     let cookies = jar
         .cookies(&home_url)
@@ -540,7 +559,7 @@ pub async fn login(username: &str, password: &str) -> Result<AuthenticatedSessio
 }
 
 pub async fn validate_session(cookies: &str) -> Result<Option<PortalProfile>> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()

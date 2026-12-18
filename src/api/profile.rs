@@ -3,7 +3,6 @@ use std::collections::{HashMap, HashSet};
 use anyhow::{Context, Result, bail};
 use bytes::{Buf, BytesMut};
 use futures_util::StreamExt;
-use reqwest::Client;
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -613,7 +612,7 @@ fn extract_profile(raw: &Value, chunks: &HashMap<String, Value>) -> StudentProfi
 }
 
 pub async fn fetch_profile(cookie: &str, updates: mpsc::Sender<StudentProfile>) -> Result<()> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .build()
         .context("could not create the profile request client")?;
     let response = client
