@@ -78,7 +78,17 @@ pub async fn fetch(tab: Tab) -> Result<Vec<Value>> {
             bail!("Phiên đăng nhập UIT đã hết hạn; vui lòng đăng nhập lại.");
         }
         if !response.status().is_success() {
-            bail!("Máy chủ UIT trả về HTTP {}", response.status());
+            let status = response.status();
+            // The portal explains refusals in `{"error": "..."}` (e.g. features not enabled for the account).
+            let reason = response
+                .json::<Value>()
+                .await
+                .ok()
+                .and_then(|v| v["error"].as_str().map(str::to_owned));
+            match reason {
+                Some(reason) => bail!("Máy chủ UIT trả về HTTP {status}: {reason}"),
+                None => bail!("Máy chủ UIT trả về HTTP {status}"),
+            }
         }
         let body = response
             .text()

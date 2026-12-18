@@ -294,7 +294,7 @@ fn notification_list(v: &Value) -> Option<&Vec<Value>> {
     if let Some(a) = v.as_array() {
         return Some(a);
     }
-    ["items", "notifications", "data", "results", "rows"]
+    ["results", "items", "notifications", "data", "rows"]
         .iter()
         .find_map(|k| match &v[*k] {
             Value::Array(a) => Some(a),
@@ -320,8 +320,8 @@ fn notification_sections(v: &Value) -> Vec<Section> {
     let rows = items
         .iter()
         .map(|i| {
-            let title = pick(i, &["title", "subject", "heading", "name"]).map(text);
-            let body = pick(i, &["message", "body", "content", "description", "text"]).map(text);
+            let title = pick(i, &["description", "title", "subject", "heading", "name"]).map(text);
+            let body = pick(i, &["typeModule", "message", "body", "content", "text"]).map(text);
             let (main, sub) = match (title, body) {
                 (Some(t), Some(b)) => (t, Some(b.chars().take(200).collect::<String>())),
                 (Some(t), None) => (t, None),
@@ -330,13 +330,11 @@ fn notification_sections(v: &Value) -> Vec<Section> {
             let time = pick(
                 i,
                 &[
+                    "createDateDisplay",
                     "created_at",
                     "createdAt",
                     "time",
-                    "sent_at",
-                    "sentAt",
                     "date",
-                    "publish_date",
                 ],
             )
             .map_or_else(|| "—".to_owned(), when);
@@ -1415,16 +1413,16 @@ mod tests {
 
     #[test]
     fn notifications_handle_wrapped_lists_read_flags_and_unknown_shapes() {
-        let v = json!({"data": {"items": [
-            {"id": 1, "title": "Nhắc nộp học phí", "message": "Hạn 20/12", "created_at": "2026-12-18T03:00:00Z", "is_read": false},
-            {"id": 2, "subject": "Đã xem", "readAt": "2026-12-17T01:00:00Z", "createdAt": "bad"}]}});
+        let v = json!({"unreadCount": 1, "results": [
+            {"id": 1, "description": "Nhắc nộp học phí", "typeModule": "Học phí", "createDateDisplay": "18/12/2026 10:00", "isRead": false},
+            {"id": 2, "title": "Đã xem", "readAt": "2026-12-17T01:00:00Z", "createdAt": "bad"}]});
         let s = &notification_sections(&v)[0];
         assert_eq!(s.badge, Some(("1 chưa đọc".into(), Tone::Warn)));
         let rows = &s.tables[0].rows;
         assert_eq!(rows.len(), 2);
         assert_eq!(
             (rows[0][0].main.as_str(), rows[0][0].sub.as_deref()),
-            ("Nhắc nộp học phí", Some("Hạn 20/12"))
+            ("Nhắc nộp học phí", Some("Học phí"))
         );
         assert_eq!(rows[0][2].main, "Chưa đọc");
         assert_eq!(
