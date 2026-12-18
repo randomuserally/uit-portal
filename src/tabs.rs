@@ -3,6 +3,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
 pub enum Tab {
     // tổng quan
+    ThongBao,
     #[default]
     TrangChu,
     HoSoCaNhan,
@@ -39,6 +40,7 @@ pub enum Tab {
 impl Tab {
     pub fn label(&self) -> &'static str {
         match self {
+            Self::ThongBao => "Thông báo",
             Self::TrangChu => "Trang chủ",
             Self::HoSoCaNhan => "Hồ sơ cá nhân",
             Self::ThoiKhoaBieu => "Thời khóa biểu",
@@ -69,7 +71,7 @@ impl Tab {
 }
 
 pub const SECTIONS: &[(&str, &[Tab])] = &[
-    ("TỔNG QUAN", &[Tab::TrangChu, Tab::HoSoCaNhan]),
+    ("TỔNG QUAN", &[Tab::ThongBao, Tab::TrangChu, Tab::HoSoCaNhan]),
     (
         "HỌC VỤ",
         &[

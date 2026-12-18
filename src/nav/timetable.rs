@@ -7,11 +7,8 @@ use gpui::{
 use crate::api::timetable::{ClassKind, ClassMeeting, RegisteredCourse, Timetable};
 use crate::api::{auth, timetable as timetable_api};
 use crate::pin_menu::pinnable;
-use crate::ui_config::PortalWidgetType;
+use crate::ui_config::{PortalWidgetType, theme_colors};
 
-const PANEL: u32 = 0x0f1420;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
 const ROW_HEIGHT: f32 = 48.0;
 const TIME_COLUMN_WIDTH: f32 = 80.0;
 const DAY_COLUMN_WIDTH: f32 = 104.0;
@@ -375,16 +372,16 @@ impl TimetablePage {
                     .justify_between()
                     .px(px(12.0))
                     .py(px(8.0))
-                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                    .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(8.0))
                     .child(
                         div()
                             .id("previous-week")
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .text_color(rgb(0xdbeafe))
+                            .text_color(rgb(theme_colors().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.shift_week(-1, cx)),
@@ -407,7 +404,7 @@ impl TimetablePage {
                                     .id("current-week")
                                     .cursor_pointer()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(0x60a5fa))
+                                    .text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| this.go_to_current_week(cx)),
@@ -420,7 +417,7 @@ impl TimetablePage {
                             .id("next-week")
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .text_color(rgb(0xdbeafe))
+                            .text_color(rgb(theme_colors().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.shift_week(1, cx)),
@@ -441,16 +438,16 @@ impl TimetablePage {
                             .flex()
                             .flex_col()
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(theme_colors().border))
                             .rounded(px(8.0))
                             .overflow_hidden()
                             .child(
                                 div()
                                     .w_full()
                                     .flex()
-                                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                                    .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                                     .border_b_1()
-                                    .border_color(rgb(BORDER))
+                                    .border_color(rgb(theme_colors().border))
                                     .child(
                                         div()
                                             .w(px(TIME_COLUMN_WIDTH))
@@ -460,7 +457,7 @@ impl TimetablePage {
                                             .items_center()
                                             .justify_center()
                                             .text_size(px(11.0))
-                                            .text_color(rgb(MUTED))
+                                            .text_color(rgb(theme_colors().muted))
                                             .child("Tiết"),
                                     )
                                     .children((0..7).map(|day| {
@@ -475,14 +472,14 @@ impl TimetablePage {
                                             .items_center()
                                             .justify_center()
                                             .border_l_1()
-                                            .border_color(rgb(BORDER))
-                                            .when(is_today, |this| this.bg(rgb(0x111d39)))
+                                            .border_color(rgb(theme_colors().border))
+                                            .when(is_today, |this| this.bg(rgb(theme_colors().tint(0x60a5fa).0)))
                                             .child(
                                                 div()
                                                     .text_size(px(12.0))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .when(is_today, |this| {
-                                                        this.text_color(rgb(0x60a5fa))
+                                                        this.text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                                     })
                                                     .child(days[day]),
                                             )
@@ -490,9 +487,9 @@ impl TimetablePage {
                                                 div()
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(if is_today {
-                                                        0x60a5fa
+                                                        theme_colors().tint(0x60a5fa).1
                                                     } else {
-                                                        MUTED
+                                                        theme_colors().muted
                                                     }))
                                                     .child(date.map_or_else(
                                                         || String::new(),
@@ -522,7 +519,7 @@ impl TimetablePage {
                                                     .items_center()
                                                     .justify_center()
                                                     .border_b_1()
-                                                    .border_color(rgb(BORDER))
+                                                    .border_color(rgb(theme_colors().border))
                                                     .child(
                                                         div()
                                                             .text_size(px(11.0))
@@ -535,7 +532,7 @@ impl TimetablePage {
                                                     .child(
                                                         div()
                                                             .text_size(px(9.0))
-                                                            .text_color(rgb(MUTED))
+                                                            .text_color(rgb(theme_colors().muted))
                                                             .child(period.time),
                                                     )
                                             })),
@@ -579,15 +576,15 @@ impl TimetablePage {
             .gap(px(10.0))
             .px(px(12.0))
             .py(px(10.0))
-            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+            .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
             .rounded(px(8.0))
             .text_size(px(11.0))
-            .text_color(rgb(MUTED))
+            .text_color(rgb(theme_colors().muted))
             .child("Chú thích:")
-            .child(legend_badge("Lịch thường", 0x1e3a8a, 0xbfdbfe))
-            .child(legend_badge("Lịch bù", 0x064e3b, 0xa7f3d0))
-            .child(legend_badge("HT2", 0x581c87, 0xe9d5ff))
-            .child(legend_badge("Trực tuyến", 0x1e1b4b, 0xc7d2fe))
+            .child(legend_badge("Lịch thường", 0x60a5fa))
+            .child(legend_badge("Lịch bù", 0x34d399))
+            .child(legend_badge("HT2", 0xc084fc))
+            .child(legend_badge("Trực tuyến", 0x818cf8))
     }
 
     fn course_list(&self, courses: &[RegisteredCourse]) -> impl IntoElement {
@@ -600,9 +597,9 @@ impl TimetablePage {
             .flex_col()
             .gap(px(12.0))
             .p(px(12.0))
-            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+            .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(8.0))
             .child(
                 div()
@@ -613,7 +610,7 @@ impl TimetablePage {
                     .px(px(10.0))
                     .py(px(8.0))
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme_colors().muted))
                     .child(div().w(px(32.0)).flex_shrink_0().child("#"))
                     .child(div().flex_1().min_w(px(180.0)).child("Lớp / Môn học"))
                     .child(div().w(px(42.0)).flex_shrink_0().child("TC"))
@@ -649,13 +646,13 @@ impl TimetablePage {
                     .px(px(10.0))
                     .py(px(12.0))
                     .border_t_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .child(
                         div()
                             .w(px(32.0))
                             .flex_shrink_0()
                             .text_size(px(10.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme_colors().muted))
                             .child((index + 1).to_string()),
                     )
                     .child(
@@ -673,7 +670,7 @@ impl TimetablePage {
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child(format!(
                                         "{} {}",
                                         course.subject_code, course.subject_name
@@ -715,14 +712,14 @@ impl TimetablePage {
                                 this.child(
                                     div()
                                         .text_size(px(9.0))
-                                        .text_color(rgb(0xfbbf24))
+                                        .text_color(rgb(theme_colors().tint(0xfbbf24).1))
                                         .child("Cách tuần"),
                                 )
                             })
                             .child(
                                 div()
                                     .text_size(px(10.0))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child(date_range),
                             ),
                     )
@@ -748,7 +745,7 @@ impl TimetablePage {
                         .px(px(10.0))
                         .py(px(16.0))
                         .text_size(px(12.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child("Không có lớp đăng ký trong học kỳ này."),
                 )
             })
@@ -791,7 +788,7 @@ impl Render for TimetablePage {
             .gap(px(12.0))
             .font_family("Be Vietnam Pro")
             .text_size(px(13.0))
-            .text_color(rgb(0xe2e8f0))
+            .text_color(rgb(theme_colors().text))
             .child(
                 div()
                     .w_full()
@@ -800,9 +797,9 @@ impl Render for TimetablePage {
                     .items_center()
                     .gap(px(20.0))
                     .p(px(12.0))
-                    .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                    .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(8.0))
                     .child(filter_control(
                         "Học kỳ",
@@ -843,7 +840,7 @@ impl Render for TimetablePage {
                     .flex()
                     .gap(px(4.0))
                     .p(px(4.0))
-                    .bg(rgb(0x1e293b))
+                    .bg(rgb(theme_colors().border))
                     .rounded(px(8.0))
                     .child(view_tab(
                         "Theo ĐKHP",
@@ -864,7 +861,7 @@ impl Render for TimetablePage {
                 this.child(
                     div()
                         .p(px(16.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child("Đang tải thời khóa biểu…"),
                 )
             })
@@ -874,11 +871,11 @@ impl Render for TimetablePage {
                         .p(px(12.0))
                         .w_full()
                         .min_w(px(0.0))
-                        .bg(rgb(0x3f1d27))
+                        .bg(rgb(theme_colors().tint(0xef4444).0))
                         .border_1()
-                        .border_color(rgb(0x7f1d1d))
+                        .border_color(rgb(theme_colors().mix(0xef4444, 0.4)))
                         .rounded(px(8.0))
-                        .text_color(rgb(0xfca5a5))
+                        .text_color(rgb(theme_colors().tint(0xf87171).1))
                         .text_size(px(13.0))
                         .child(format!("Không thể tải thời khóa biểu: {error}")),
                 )
@@ -994,7 +991,7 @@ fn today_lessons(
         .items_center()
         .gap(px(8.0))
         .border_l_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .pl(px(12.0))
         .child(
             div()
@@ -1008,7 +1005,7 @@ fn today_lessons(
             this.child(
                 div()
                     .text_size(px(11.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme_colors().muted))
                     .child("Hôm nay không có tiết học."),
             )
         })
@@ -1026,11 +1023,12 @@ fn today_lesson_card(
 ) -> Option<gpui::AnyElement> {
     let (start, end) = lesson_times(class, periods)?;
     let status = lesson_status(class, periods, now)?;
-    let (background, accent, label) = match status {
-        LessonStatus::Completed => (0x1f2937, 0x9ca3af, "Đã kết thúc"),
-        LessonStatus::InProgress => (0x7c2d12, 0xfdba74, "Đang diễn ra"),
-        LessonStatus::Upcoming => (0x1e3a8a, 0xbfdbfe, "Sắp diễn ra"),
+    let (hue, label) = match status {
+        LessonStatus::Completed => (0x9ca3af, "Đã kết thúc"),
+        LessonStatus::InProgress => (0xfb923c, "Đang diễn ra"),
+        LessonStatus::Upcoming => (0x60a5fa, "Sắp diễn ra"),
     };
+    let (background, accent) = theme_colors().tint(hue);
 
     Some(
         div()
@@ -1124,12 +1122,16 @@ fn day_column(
         .flex()
         .flex_col()
         .border_l_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .children(cells)
 }
 
 fn empty_periods(count: usize, is_today: bool) -> gpui::AnyElement {
-    let background = if is_today { 0x0d172b } else { 0x0b1220 };
+    let background = if is_today {
+        theme_colors().mix(0x60a5fa, 0.07)
+    } else {
+        theme_colors().input
+    };
     (0..count)
         .fold(div().flex().flex_col(), |column, _| {
             column.child(
@@ -1137,7 +1139,7 @@ fn empty_periods(count: usize, is_today: bool) -> gpui::AnyElement {
                     .h(px(ROW_HEIGHT))
                     .flex_shrink_0()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .bg(rgb(background)),
             )
         })
@@ -1145,12 +1147,13 @@ fn empty_periods(count: usize, is_today: bool) -> gpui::AnyElement {
 }
 
 fn class_card(class: &ClassMeeting) -> gpui::AnyElement {
-    let (background, accent) = match class.kind {
-        ClassKind::Regular => (0x111d39, 0x60a5fa),
-        ClassKind::Makeup => (0x0c2b27, 0x34d399),
-        ClassKind::Online => (0x241839, 0xc084fc),
-        ClassKind::SecondChance => (0x35240d, 0xfbbf24),
+    let hue = match class.kind {
+        ClassKind::Regular => 0x60a5fa,
+        ClassKind::Makeup => 0x34d399,
+        ClassKind::Online => 0xc084fc,
+        ClassKind::SecondChance => 0xfbbf24,
     };
+    let (background, accent) = theme_colors().tint(hue);
 
     div()
         .h(px(ROW_HEIGHT * class.period_count as f32))
@@ -1163,7 +1166,7 @@ fn class_card(class: &ClassMeeting) -> gpui::AnyElement {
         .px(px(5.0))
         .py(px(6.0))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .bg(rgb(background))
         .text_center()
         .child(
@@ -1181,13 +1184,13 @@ fn class_card(class: &ClassMeeting) -> gpui::AnyElement {
         .child(
             div()
                 .text_size(px(9.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(class.period_text.clone()),
         )
         .child(
             div()
                 .text_size(px(9.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(class.room.clone()),
         )
         .child(div().text_size(px(9.0)).child(class.instructor.clone()))
@@ -1236,7 +1239,7 @@ fn filter_control(
         .child(
             div()
                 .text_size(px(10.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(label),
         )
         .child(
@@ -1247,9 +1250,9 @@ fn filter_control(
                 .justify_between()
                 .px(px(8.0))
                 .py(px(5.0))
-                .bg(rgb(0x0b1220))
+                .bg(rgb(theme_colors().input))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .rounded(px(6.0))
                 .text_size(px(11.0))
                 .child(
@@ -1272,7 +1275,8 @@ fn filter_control(
         )
 }
 
-fn legend_badge(label: &'static str, background: u32, foreground: u32) -> impl IntoElement {
+fn legend_badge(label: &'static str, hue: u32) -> impl IntoElement {
+    let (background, foreground) = theme_colors().tint(hue);
     div()
         .px(px(7.0))
         .py(px(3.0))
@@ -1295,8 +1299,8 @@ fn view_tab(
         .py(px(7.0))
         .rounded(px(6.0))
         .cursor_pointer()
-        .when(active, |this| this.bg(rgba(crate::ui_config::surface_rgba(PANEL))))
-        .text_color(if active { rgb(0xf8fafc) } else { rgb(MUTED) })
+        .when(active, |this| this.bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel))))
+        .text_color(if active { rgb(theme_colors().text) } else { rgb(theme_colors().muted) })
         .text_size(px(11.0))
         .on_mouse_down(
             MouseButton::Left,

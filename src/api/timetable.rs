@@ -2,7 +2,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
 use chrono::{Datelike, Duration as ChronoDuration, Local, NaiveDate};
-use reqwest::{Client, header::COOKIE, redirect::Policy};
+use reqwest::{header::COOKIE, redirect::Policy};
 use serde::Deserialize;
 use url::Url;
 
@@ -104,7 +104,7 @@ pub async fn fetch_timetable(
     academic_year: i32,
     start_date: NaiveDate,
 ) -> Result<Timetable> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
@@ -138,7 +138,7 @@ pub async fn fetch_registered_courses(
     semester: u8,
     academic_year: i32,
 ) -> Result<Vec<RegisteredCourse>> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()
@@ -506,7 +506,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("UIT timetable API did not return valid JSON")
+                .contains("Lỗi JSON từ API lịch trình!")
         );
     }
 }

@@ -126,7 +126,7 @@ impl From<anyhow::Error> for FetchError {
 pub async fn fetch_snapshot() -> Result<Snapshot> {
     let (username, password) = auth::load_credentials()?
         .ok_or_else(|| anyhow!("No saved UIT credentials are available in the system keyring"))?;
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .timeout(Duration::from_secs(20))
         .build()
         .context("could not create the NMS client")?;

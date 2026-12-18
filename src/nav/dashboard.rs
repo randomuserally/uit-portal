@@ -10,12 +10,8 @@ use crate::api::auth::{
 };
 use crate::nav::timetable::{LessonStatus, TodayLesson, TodayTimetableSummary};
 use crate::pin_menu::pinnable;
-use crate::ui_config::{PortalWidgetType, surface_rgba};
+use crate::ui_config::{PortalWidgetType, surface_rgba, theme_colors};
 
-const PANEL_COLOR: u32 = 0x0f1420;
-const PANEL_BORDER: u32 = 0x1e293b;
-const MUTED_TEXT: u32 = 0x94a3b8;
-const SUBTLE_BG: u32 = 0x162033;
 const PRIMARY_COLOR: u32 = 0x3b82f6;
 const ACCENT_COLOR: u32 = 0x38bdf8;
 const SUCCESS_COLOR: u32 = 0x22c55e;
@@ -38,7 +34,7 @@ pub fn dashboard(
         .flex_col()
         .gap(px(16.0))
         .font_family("Be Vietnam Pro")
-        .text_color(rgb(0xffffff))
+        .text_color(rgb(theme_colors().text))
         .child(pinnable(
             header_card(
                 narrow,
@@ -115,9 +111,9 @@ fn lucide_icon(icon: Icon, size: f32, color: u32) -> Svg {
 fn card_shell_opt(framed: bool) -> gpui::Div {
     let base = div().w_full().min_w(px(0.0));
     if framed {
-        base.bg(rgba(surface_rgba(PANEL_COLOR)))
+        base.bg(rgba(surface_rgba(theme_colors().panel)))
             .border_1()
-            .border_color(rgb(PANEL_BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(12.0))
     } else {
         base
@@ -139,14 +135,14 @@ fn card_header(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
                     div()
                         .text_size(px(16.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(title.to_owned()),
                 ),
         )
         .child(
             div()
                 .text_size(px(13.0))
-                .text_color(rgb(MUTED_TEXT))
+                .text_color(rgb(theme_colors().muted))
                 .child(subtitle.to_owned()),
         )
 }
@@ -223,7 +219,7 @@ pub(crate) fn header_card_with_frame(
                         .rounded(px(999.0))
                         .overflow_hidden()
                         .border_1()
-                        .border_color(rgb(PANEL_BORDER))
+                        .border_color(rgb(theme_colors().border))
                         .child(profile_photo),
                 )
                 .child(
@@ -237,14 +233,14 @@ pub(crate) fn header_card_with_frame(
                             div()
                                 .text_size(px(12.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(MUTED_TEXT))
+                                .text_color(rgb(theme_colors().muted))
                                 .child("XIN CHÀO,"),
                         )
                         .child(
                             div()
                                 .text_size(px(if narrow { 24.0 } else { 28.0 }))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(theme_colors().text))
                                 .child(student_name.to_owned()),
                         )
                         .when(!details_parts.is_empty(), |this| {
@@ -255,7 +251,7 @@ pub(crate) fn header_card_with_frame(
                                     .items_center()
                                     .gap(px(8.0))
                                     .text_size(px(14.0))
-                                    .text_color(rgb(MUTED_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
                                     .children(details_parts.into_iter().enumerate().map(
                                         |(index, part)| {
                                             let text = if index == 0 {
@@ -264,7 +260,7 @@ pub(crate) fn header_card_with_frame(
                                                 format!("· {part}")
                                             };
                                             div()
-                                                .when(index == 0, |el| el.text_color(rgb(0xffffff)))
+                                                .when(index == 0, |el| el.text_color(rgb(theme_colors().text)))
                                                 .child(text)
                                         },
                                     )),
@@ -392,7 +388,7 @@ fn stat_card(
                             div()
                                 .text_size(px(11.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(MUTED_TEXT))
+                                .text_color(rgb(theme_colors().muted))
                                 .child(label.to_owned()),
                         )
                         .child(
@@ -403,7 +399,7 @@ fn stat_card(
                                 } else {
                                     gpui::FontWeight::SEMIBOLD
                                 })
-                                .text_color(rgb(if is_placeholder { MUTED_TEXT } else { 0xffffff }))
+                                .text_color(rgb(if is_placeholder { theme_colors().muted } else { theme_colors().text }))
                                 .child(display_value.to_owned()),
                         ),
                 )
@@ -432,7 +428,7 @@ fn stat_card(
                         el.child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(rgb(MUTED_TEXT))
+                                .text_color(rgb(theme_colors().muted))
                                 .child(text.to_owned()),
                         )
                     })
@@ -440,7 +436,7 @@ fn stat_card(
                         el.child(
                             div()
                                 .text_size(px(11.0))
-                                .text_color(rgba(0x94a3b8cc))
+                                .text_color(rgba((theme_colors().muted << 8) | 0xcc))
                                 .child(text.to_owned()),
                         )
                     }),
@@ -452,7 +448,7 @@ fn stat_card(
                     .w_full()
                     .h(px(6.0))
                     .rounded(px(999.0))
-                    .bg(rgb(0x253041))
+                    .bg(rgb(theme_colors().track))
                     .overflow_hidden()
                     .child(
                         div()
@@ -533,14 +529,14 @@ fn announcement_article(item: &SchoolAnnouncement) -> AnyElement {
                         .gap(px(6.0))
                         .text_size(px(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(lucide_icon(
                             Icon::Pin,
                             13.0,
                             if item.is_warning {
                                 WARNING_COLOR
                             } else {
-                                MUTED_TEXT
+                                theme_colors().muted
                             },
                         ))
                         .child(item.title.clone()),
@@ -550,7 +546,7 @@ fn announcement_article(item: &SchoolAnnouncement) -> AnyElement {
                         div()
                             .flex_shrink_0()
                             .text_size(px(10.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child(deadline.to_uppercase()),
                     )
                 }),
@@ -559,7 +555,7 @@ fn announcement_article(item: &SchoolAnnouncement) -> AnyElement {
             this.child(
                 div()
                     .text_size(px(12.0))
-                    .text_color(rgb(MUTED_TEXT))
+                    .text_color(rgb(theme_colors().muted))
                     .child(item.body.clone()),
             )
         })
@@ -603,11 +599,11 @@ pub(crate) fn today_timetable_card_with_frame(
                         .py(px(4.0))
                         .rounded(px(6.0))
                         .border_1()
-                        .border_color(rgb(PANEL_BORDER))
-                        .bg(rgb(SUBTLE_BG))
+                        .border_color(rgb(theme_colors().border))
+                        .bg(rgb(theme_colors().subtle))
                         .text_size(px(12.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(badge_text),
                 ),
         )
@@ -621,7 +617,7 @@ pub(crate) fn today_timetable_card_with_frame(
                     this.child(
                         div()
                             .text_size(px(13.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child("Đang tải thời khóa biểu hôm nay..."),
                     )
                 })
@@ -642,7 +638,7 @@ pub(crate) fn today_timetable_card_with_frame(
                     this.child(
                         div()
                             .text_size(px(13.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child("Không có lịch học ngày hôm nay, chúc bạn nghỉ ngơi thật tốt!"),
                     )
                 })
@@ -660,7 +656,7 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
     let (accent_color, row_bg, status_label, status_text_color) = match lesson.status {
         LessonStatus::InProgress => (WARNING_COLOR, rgba(0xf59e0b14), "Đang diễn ra", 0xfdba74),
         LessonStatus::Upcoming => (PRIMARY_COLOR, rgba(0x3b82f614), "Sắp diễn ra", 0x93c5fd),
-        LessonStatus::Completed => (0x475569, rgba(0x1e293b44), "Đã kết thúc", MUTED_TEXT),
+        LessonStatus::Completed => (0x475569, rgba(0x1e293b44), "Đã kết thúc", theme_colors().muted),
     };
 
     div()
@@ -689,14 +685,14 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                         .gap(px(6.0))
                         .text_size(px(13.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
-                        .child(lucide_icon(Icon::Clock, 13.0, MUTED_TEXT))
+                        .text_color(rgb(theme_colors().text))
+                        .child(lucide_icon(Icon::Clock, 13.0, theme_colors().muted))
                         .child(format!("{} – {}", lesson.start_time, lesson.end_time)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(rgb(MUTED_TEXT))
+                        .text_color(rgb(theme_colors().muted))
                         .child(lesson.period_range.clone()),
                 ),
         )
@@ -717,13 +713,13 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                             div()
                                 .text_size(px(14.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(theme_colors().text))
                                 .child(lesson.subject_name.clone()),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(rgb(MUTED_TEXT))
+                                .text_color(rgb(theme_colors().muted))
                                 .child(format!("({})", lesson.class_code)),
                         ),
                 )
@@ -734,17 +730,17 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                         .items_center()
                         .gap(px(10.0))
                         .text_size(px(12.0))
-                        .text_color(rgb(MUTED_TEXT))
+                        .text_color(rgb(theme_colors().muted))
                         .when_some(lesson.class_type.as_ref(), |this, kind| {
                             this.child(
                                 div()
                                     .px(px(6.0))
                                     .py(px(2.0))
                                     .rounded(px(4.0))
-                                    .bg(rgb(SUBTLE_BG))
+                                    .bg(rgb(theme_colors().subtle))
                                     .text_size(px(10.0))
                                     .font_weight(gpui::FontWeight::MEDIUM)
-                                    .text_color(rgb(0xe2e8f0))
+                                    .text_color(rgb(theme_colors().text))
                                     .child(kind.to_uppercase()),
                             )
                         })
@@ -754,7 +750,7 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(lucide_icon(Icon::MapPin, 12.0, MUTED_TEXT))
+                                    .child(lucide_icon(Icon::MapPin, 12.0, theme_colors().muted))
                                     .child(lesson.room.clone()),
                             )
                         })
@@ -764,7 +760,7 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                                     .flex()
                                     .items_center()
                                     .gap(px(4.0))
-                                    .child(lucide_icon(Icon::UserRound, 12.0, MUTED_TEXT))
+                                    .child(lucide_icon(Icon::UserRound, 12.0, theme_colors().muted))
                                     .child(lesson.instructor.clone()),
                             )
                         }),
@@ -776,7 +772,7 @@ fn today_lesson_row(narrow: bool, lesson: &TodayLesson) -> AnyElement {
                 .px(px(8.0))
                 .py(px(3.0))
                 .rounded(px(6.0))
-                .bg(rgb(SUBTLE_BG))
+                .bg(rgb(theme_colors().subtle))
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
                 .text_color(rgb(status_text_color))
@@ -812,14 +808,14 @@ pub(crate) fn pending_services_card_with_frame(
                     this.px(px(20.0)).pb(px(20.0)).child(
                         div()
                             .text_size(px(13.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child("Không có phiếu yêu cầu nào đang xử lý."),
                     )
                 })
                 .children(services.iter().enumerate().map(|(index, service)| {
                     div()
                         .when(index > 0, |this| {
-                            this.border_t_1().border_color(rgb(PANEL_BORDER))
+                            this.border_t_1().border_color(rgb(theme_colors().border))
                         })
                         .px(px(20.0))
                         .py(px(12.0))
@@ -838,14 +834,14 @@ pub(crate) fn pending_services_card_with_frame(
                                     div()
                                         .text_size(px(14.0))
                                         .font_weight(gpui::FontWeight::MEDIUM)
-                                        .text_color(rgb(0xffffff))
+                                        .text_color(rgb(theme_colors().text))
                                         .child(service.title.clone()),
                                 )
                                 .when(!service.meta.is_empty(), |this| {
                                     this.child(
                                         div()
                                             .text_size(px(12.0))
-                                            .text_color(rgb(MUTED_TEXT))
+                                            .text_color(rgb(theme_colors().muted))
                                             .child(service.meta.clone()),
                                     )
                                 }),
@@ -857,10 +853,10 @@ pub(crate) fn pending_services_card_with_frame(
                                     .px(px(8.0))
                                     .py(px(3.0))
                                     .rounded(px(6.0))
-                                    .bg(rgb(SUBTLE_BG))
+                                    .bg(rgb(theme_colors().subtle))
                                     .text_size(px(11.0))
                                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                                    .text_color(rgb(0xe2e8f0))
+                                    .text_color(rgb(theme_colors().text))
                                     .child(service.status.clone()),
                             )
                         })
@@ -918,7 +914,7 @@ pub(crate) fn advisor_card_with_frame(
                             div()
                                 .text_size(px(14.0))
                                 .font_weight(gpui::FontWeight::MEDIUM)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(theme_colors().text))
                                 .child(advisor.name.clone()),
                         )
                         .when_some(advisor.email.as_ref(), |this, email| {
@@ -928,8 +924,8 @@ pub(crate) fn advisor_card_with_frame(
                                     .items_center()
                                     .gap(px(8.0))
                                     .text_size(px(13.0))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(lucide_icon(Icon::Mail, 13.0, MUTED_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
+                                    .child(lucide_icon(Icon::Mail, 13.0, theme_colors().muted))
                                     .child(email.clone()),
                             )
                         })
@@ -940,8 +936,8 @@ pub(crate) fn advisor_card_with_frame(
                                     .items_center()
                                     .gap(px(8.0))
                                     .text_size(px(13.0))
-                                    .text_color(rgb(MUTED_TEXT))
-                                    .child(lucide_icon(Icon::Phone, 13.0, MUTED_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
+                                    .child(lucide_icon(Icon::Phone, 13.0, theme_colors().muted))
                                     .child(phone.clone()),
                             )
                         }),
@@ -949,7 +945,7 @@ pub(crate) fn advisor_card_with_frame(
                 .into_any_element(),
             None => div()
                 .text_size(px(13.0))
-                .text_color(rgb(MUTED_TEXT))
+                .text_color(rgb(theme_colors().muted))
                 .child("Chưa có dữ liệu")
                 .into_any_element(),
         })
@@ -974,7 +970,7 @@ pub(crate) fn gpa_trend_card_with_frame(framed: bool, points: &[GpaTrendPoint]) 
         .child(if points.is_empty() {
             div()
                 .text_size(px(13.0))
-                .text_color(rgb(MUTED_TEXT))
+                .text_color(rgb(theme_colors().muted))
                 .child("Chưa có dữ liệu")
                 .into_any_element()
         } else {
@@ -1000,7 +996,7 @@ pub(crate) fn gpa_trend_card_with_frame(framed: bool, points: &[GpaTrendPoint]) 
                                     div()
                                         .text_size(px(12.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(0xffffff))
+                                        .text_color(rgb(theme_colors().text))
                                         .child(point.value_text.clone()),
                                 )
                                 .child(
@@ -1018,7 +1014,7 @@ pub(crate) fn gpa_trend_card_with_frame(framed: bool, points: &[GpaTrendPoint]) 
                             .flex_1()
                             .text_center()
                             .text_size(px(10.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child(point.label.to_uppercase())
                     }),
                 ))
