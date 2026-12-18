@@ -41,6 +41,7 @@ pub struct ThemeColors {
     pub track: u32,
     pub input: u32,
     pub hover: u32,
+    pub light: bool,
 }
 
 impl ThemeColors {
@@ -54,7 +55,23 @@ impl ThemeColors {
             track: t.surface_background.blend(t.text_primary, 0.14).as_u32(),
             input: t.app_background.as_u32(),
             hover: t.surface_background.blend(t.text_primary, 0.10).as_u32(),
+            light: t.surface_background.relative_luminance() > 0.4,
         }
+    }
+
+    /// Mix the panel colour toward `hue` by `t` (a soft tinted background).
+    pub fn mix(&self, hue: u32, t: f32) -> u32 {
+        HexColor::new(self.panel).blend(HexColor::new(hue), t).as_u32()
+    }
+
+    /// `(background, foreground)` for a coloured chip/card that stays readable on this theme.
+    pub fn tint(&self, hue: u32) -> (u32, u32) {
+        let fg = if self.light {
+            HexColor::new(hue).blend(HexColor::new(0), 0.4).as_u32()
+        } else {
+            hue
+        };
+        (self.mix(hue, if self.light { 0.16 } else { 0.14 }), fg)
     }
 }
 

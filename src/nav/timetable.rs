@@ -381,7 +381,7 @@ impl TimetablePage {
                             .id("previous-week")
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .text_color(rgb(0xdbeafe))
+                            .text_color(rgb(theme_colors().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.shift_week(-1, cx)),
@@ -404,7 +404,7 @@ impl TimetablePage {
                                     .id("current-week")
                                     .cursor_pointer()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(0x60a5fa))
+                                    .text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                     .on_mouse_down(
                                         MouseButton::Left,
                                         cx.listener(|this, _, _, cx| this.go_to_current_week(cx)),
@@ -417,7 +417,7 @@ impl TimetablePage {
                             .id("next-week")
                             .cursor_pointer()
                             .text_size(px(12.0))
-                            .text_color(rgb(0xdbeafe))
+                            .text_color(rgb(theme_colors().text))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.shift_week(1, cx)),
@@ -473,13 +473,13 @@ impl TimetablePage {
                                             .justify_center()
                                             .border_l_1()
                                             .border_color(rgb(theme_colors().border))
-                                            .when(is_today, |this| this.bg(rgb(0x111d39)))
+                                            .when(is_today, |this| this.bg(rgb(theme_colors().tint(0x60a5fa).0)))
                                             .child(
                                                 div()
                                                     .text_size(px(12.0))
                                                     .font_weight(gpui::FontWeight::BOLD)
                                                     .when(is_today, |this| {
-                                                        this.text_color(rgb(0x60a5fa))
+                                                        this.text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                                     })
                                                     .child(days[day]),
                                             )
@@ -487,7 +487,7 @@ impl TimetablePage {
                                                 div()
                                                     .text_size(px(10.0))
                                                     .text_color(rgb(if is_today {
-                                                        0x60a5fa
+                                                        theme_colors().tint(0x60a5fa).1
                                                     } else {
                                                         theme_colors().muted
                                                     }))
@@ -581,10 +581,10 @@ impl TimetablePage {
             .text_size(px(11.0))
             .text_color(rgb(theme_colors().muted))
             .child("Chú thích:")
-            .child(legend_badge("Lịch thường", 0x1e3a8a, 0xbfdbfe))
-            .child(legend_badge("Lịch bù", 0x064e3b, 0xa7f3d0))
-            .child(legend_badge("HT2", 0x581c87, 0xe9d5ff))
-            .child(legend_badge("Trực tuyến", 0x1e1b4b, 0xc7d2fe))
+            .child(legend_badge("Lịch thường", 0x60a5fa))
+            .child(legend_badge("Lịch bù", 0x34d399))
+            .child(legend_badge("HT2", 0xc084fc))
+            .child(legend_badge("Trực tuyến", 0x818cf8))
     }
 
     fn course_list(&self, courses: &[RegisteredCourse]) -> impl IntoElement {
@@ -712,7 +712,7 @@ impl TimetablePage {
                                 this.child(
                                     div()
                                         .text_size(px(9.0))
-                                        .text_color(rgb(0xfbbf24))
+                                        .text_color(rgb(theme_colors().tint(0xfbbf24).1))
                                         .child("Cách tuần"),
                                 )
                             })
@@ -871,11 +871,11 @@ impl Render for TimetablePage {
                         .p(px(12.0))
                         .w_full()
                         .min_w(px(0.0))
-                        .bg(rgb(0x3f1d27))
+                        .bg(rgb(theme_colors().tint(0xef4444).0))
                         .border_1()
-                        .border_color(rgb(0x7f1d1d))
+                        .border_color(rgb(theme_colors().mix(0xef4444, 0.4)))
                         .rounded(px(8.0))
-                        .text_color(rgb(0xfca5a5))
+                        .text_color(rgb(theme_colors().tint(0xf87171).1))
                         .text_size(px(13.0))
                         .child(format!("Không thể tải thời khóa biểu: {error}")),
                 )
@@ -1023,11 +1023,12 @@ fn today_lesson_card(
 ) -> Option<gpui::AnyElement> {
     let (start, end) = lesson_times(class, periods)?;
     let status = lesson_status(class, periods, now)?;
-    let (background, accent, label) = match status {
-        LessonStatus::Completed => (0x1f2937, 0x9ca3af, "Đã kết thúc"),
-        LessonStatus::InProgress => (0x7c2d12, 0xfdba74, "Đang diễn ra"),
-        LessonStatus::Upcoming => (0x1e3a8a, 0xbfdbfe, "Sắp diễn ra"),
+    let (hue, label) = match status {
+        LessonStatus::Completed => (0x9ca3af, "Đã kết thúc"),
+        LessonStatus::InProgress => (0xfb923c, "Đang diễn ra"),
+        LessonStatus::Upcoming => (0x60a5fa, "Sắp diễn ra"),
     };
+    let (background, accent) = theme_colors().tint(hue);
 
     Some(
         div()
@@ -1126,7 +1127,11 @@ fn day_column(
 }
 
 fn empty_periods(count: usize, is_today: bool) -> gpui::AnyElement {
-    let background = if is_today { 0x0d172b } else { 0x0b1220 };
+    let background = if is_today {
+        theme_colors().mix(0x60a5fa, 0.07)
+    } else {
+        theme_colors().input
+    };
     (0..count)
         .fold(div().flex().flex_col(), |column, _| {
             column.child(
@@ -1142,12 +1147,13 @@ fn empty_periods(count: usize, is_today: bool) -> gpui::AnyElement {
 }
 
 fn class_card(class: &ClassMeeting) -> gpui::AnyElement {
-    let (background, accent) = match class.kind {
-        ClassKind::Regular => (0x111d39, 0x60a5fa),
-        ClassKind::Makeup => (0x0c2b27, 0x34d399),
-        ClassKind::Online => (0x241839, 0xc084fc),
-        ClassKind::SecondChance => (0x35240d, 0xfbbf24),
+    let hue = match class.kind {
+        ClassKind::Regular => 0x60a5fa,
+        ClassKind::Makeup => 0x34d399,
+        ClassKind::Online => 0xc084fc,
+        ClassKind::SecondChance => 0xfbbf24,
     };
+    let (background, accent) = theme_colors().tint(hue);
 
     div()
         .h(px(ROW_HEIGHT * class.period_count as f32))
@@ -1269,7 +1275,8 @@ fn filter_control(
         )
 }
 
-fn legend_badge(label: &'static str, background: u32, foreground: u32) -> impl IntoElement {
+fn legend_badge(label: &'static str, hue: u32) -> impl IntoElement {
+    let (background, foreground) = theme_colors().tint(hue);
     div()
         .px(px(7.0))
         .py(px(3.0))
