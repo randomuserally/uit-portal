@@ -1033,6 +1033,13 @@ pub struct PortalPage {
     images: HashMap<String, ImageState>,
 }
 
+/// Categories that always get a chip, even when none of the loaded posts carries them.
+/// `thong-bao` is the parent of the other notice categories (general notices).
+const PINNED_CATEGORIES: &[(&str, &str)] = &[
+    ("thong-bao", "Thông báo chung"),
+    ("thong-bao-nghi-bu", "Thông báo Nghỉ - Bù"),
+];
+
 #[derive(Default)]
 struct NoticeFeed {
     items: Vec<FeedItem>,
@@ -1055,6 +1062,22 @@ impl NoticeFeed {
             Some(total) => (self.items.len() as u64) < total,
             None => self.last_len >= announcements::PAGE_SIZE as usize,
         }
+    }
+
+    /// Pinned categories first, then the ones seen in the loaded posts.
+    fn chips(&self) -> Vec<(String, String)> {
+        let pinned = PINNED_CATEGORIES
+            .iter()
+            .map(|(s, n)| ((*s).to_owned(), (*n).to_owned()));
+        pinned
+            .clone()
+            .chain(
+                self.categories
+                    .iter()
+                    .filter(|(s, _)| !pinned.clone().any(|(p, _)| p == *s))
+                    .cloned(),
+            )
+            .collect()
     }
 
     /// Keeps the chip list stable while filtering: it is rebuilt only from unfiltered pages.
@@ -1807,7 +1830,7 @@ fn render_notices(
             .child(label)
     };
     let mut chips = vec![chip("notice-tag-all".into(), "Tất cả".into(), None, cx)];
-    for (i, (slug, name)) in feed.categories.iter().enumerate() {
+    for (i, (slug, name)) in feed.chips().iter().enumerate() {
         chips.push(chip(
             format!("notice-tag-{i}"),
             name.clone(),
@@ -2140,6 +2163,22 @@ mod tests {
         assert_eq!(day_label(today, today), "Hôm nay");
         assert_eq!(day_label(day("2026-12-17"), today), "Hôm qua");
         assert_eq!(day_label(day("2026-12-14"), today), "Thứ Hai, 14/12/2026");
+    }
+
+    #[test]
+    fn general_notices_chip_is_pinned_and_not_duplicated() {
+        let mut f = NoticeFeed::default();
+        f.categories = vec![
+            ("dai-hoc-chinh-quy".into(), "Đại học chính quy".into()),
+            ("thong-bao".into(), "Thông báo chung".into()),
+        ];
+        let chips = f.chips();
+        assert_eq!(
+            chips[0],
+            ("thong-bao".to_owned(), "Thông báo chung".to_owned())
+        );
+        assert_eq!(chips.iter().filter(|(s, _)| s == "thong-bao").count(), 1);
+        assert_eq!(chips.last().unwrap().0, "dai-hoc-chinh-quy");
     }
 
     #[test]
