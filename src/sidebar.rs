@@ -1278,6 +1278,91 @@ impl SidebarApp {
         rx
     }
 
+    /// Runs a native file dialog on its own OS thread (see `pick_and_cache_asset`).
+    fn run_dialog<T: Send + 'static>(
+        job: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Option<T>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("uit-file-dialog".to_owned())
+            .spawn(move || {
+                let _ = tx.send(job());
+            });
+        if let Err(error) = spawned {
+            eprintln!("UIT-P Client: failed to spawn file dialog thread: {error}");
+        }
+        rx
+    }
+
+    fn save_theme_file(&mut self, title: &'static str, body: String, cx: &mut Context<Self>) {
+        let receiver = Self::run_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name("uit-theme.json")
+                .add_filter("Theme JSON", &["json"])
+                .save_file()?;
+            Some(std::fs::write(&path, body).map(|_| path))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(path) => this.show_notice(format!("Đã lưu {}", path.display()), cx),
+                Err(error) => this.error_dialog.update(cx, |dialog, cx| {
+                    dialog.report(format!("Không thể lưu tệp theme: {error}"), cx)
+                }),
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_theme(&mut self, cx: &mut Context<Self>) {
+        let body = crate::ui_config::theme_to_json(&self.ui_config.theme);
+        self.save_theme_file("Xuất theme", body, cx);
+    }
+
+    pub(crate) fn save_theme_sample(&mut self, cx: &mut Context<Self>) {
+        let body = crate::ui_config::theme_to_json(&ThemeConfig::default());
+        self.save_theme_file("Tải tệp theme mẫu", body, cx);
+    }
+
+    pub(crate) fn import_theme(&mut self, cx: &mut Context<Self>) {
+        let receiver = Self::run_dialog(|| {
+            let path = rfd::FileDialog::new()
+                .set_title("Nhập theme")
+                .add_filter("Theme JSON", &["json"])
+                .pick_file()?;
+            Some(std::fs::read_to_string(&path))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let parsed = result
+                    .map_err(anyhow::Error::from)
+                    .and_then(|text| crate::ui_config::theme_from_json(&text));
+                match parsed {
+                    Ok(theme) => {
+                        this.ui_config.theme = theme;
+                        this.persist_ui_config(cx);
+                        let message = if this.ui_config.experimental_enabled {
+                            "Đã nhập theme."
+                        } else {
+                            "Đã nhập theme. Bật chế độ thử nghiệm để áp dụng."
+                        };
+                        this.show_notice(message.to_owned(), cx);
+                    }
+                    Err(error) => this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể nhập theme: {error:#}"), cx)
+                    }),
+                }
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn pick_background_image(&mut self, cx: &mut Context<Self>) {
         let receiver = Self::pick_and_cache_asset(
             "Chọn ảnh nền ứng dụng",

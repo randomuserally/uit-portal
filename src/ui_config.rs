@@ -317,6 +317,46 @@ impl ThemeConfig {
     }
 }
 
+const THEME_KEYS: &[&str] = &[
+    "primary_accent",
+    "app_background",
+    "surface_background",
+    "border_color",
+    "text_primary",
+    "text_secondary",
+    "font_family",
+    "border_radius",
+    "surface_opacity",
+];
+
+/// Theme file text for export and for the downloadable sample.
+pub fn theme_to_json(theme: &ThemeConfig) -> String {
+    serde_json::to_string_pretty(theme).unwrap_or_default() + "\n"
+}
+
+/// Parses a theme file: either the bare theme object or a whole `ui_config.json` (uses its `theme`).
+/// Missing fields keep their defaults; values are clamped like the editor does.
+pub fn theme_from_json(text: &str) -> Result<ThemeConfig> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(text).context("the file is not valid JSON")?;
+    if let Some(inner) = value.get("theme").filter(|v| v.is_object()) {
+        value = inner.clone();
+    }
+    let known = value
+        .as_object()
+        .is_some_and(|o| THEME_KEYS.iter().any(|k| o.contains_key(*k)));
+    if !known {
+        bail!("no theme fields found (expected e.g. `primary_accent`, `app_background`)");
+    }
+    let theme: ThemeConfig = serde_json::from_value(value).context("invalid theme value")?;
+    let mut config = UiConfig {
+        theme,
+        ..UiConfig::default()
+    };
+    config.sanitize();
+    Ok(config.theme)
+}
+
 pub struct ThemePreset {
     pub name: &'static str,
     pub primary_accent: u32,
@@ -1356,6 +1396,21 @@ fn fnv1a_128_hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn theme_json_round_trips_and_rejects_foreign_files() {
+        let mut theme = ThemeConfig::default();
+        theme.primary_accent = HexColor::new(0x123456);
+        assert_eq!(theme_from_json(&theme_to_json(&theme)).unwrap(), theme);
+        let wrapped = format!("{{\"theme\": {}}}", theme_to_json(&theme));
+        assert_eq!(theme_from_json(&wrapped).unwrap(), theme);
+        let partial = theme_from_json(r##"{"app_background":"#ffffff","border_radius":999}"##).unwrap();
+        assert_eq!(partial.app_background, HexColor::new(0xffffff));
+        assert_eq!(partial.border_radius, 32.0);
+        assert!(theme_from_json("{}").is_err());
+        assert!(theme_from_json("nope").is_err());
+        assert!(theme_from_json(r##"{"primary_accent":"red"}"##).is_err());
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 
