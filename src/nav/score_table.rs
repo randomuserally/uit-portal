@@ -15,12 +15,8 @@ use crate::api::{
     },
 };
 use crate::pin_menu::pinnable;
-use crate::ui_config::PortalWidgetType;
+use crate::ui_config::{PortalWidgetType, theme_colors};
 
-const PANEL: u32 = 0x0f1420;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
-const SUBTLE_BG: u32 = 0x162033;
 const PRIMARY: u32 = 0x3b82f6;
 const SUCCESS: u32 = 0x22c55e;
 const WARNING: u32 = 0xf59e0b;
@@ -224,7 +220,7 @@ impl Render for ScoreTablePage {
             .flex_col()
             .gap(px(16.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xe4f0f4))
+            .text_color(rgb(theme_colors().text))
             .child(
                 div()
                     .w_full()
@@ -241,13 +237,13 @@ impl Render for ScoreTablePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                            .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(theme_colors().border))
                             .rounded(px(8.0))
                             .cursor_pointer()
                             .when(self.loading, |this| this.opacity(0.5))
-                            .hover(|style| style.bg(rgb(0x1b2b40)))
+                            .hover(|style| style.bg(rgb(theme_colors().hover)))
                             .on_click(cx.listener(|this, _, _, cx| this.reload(cx)))
                             .child(lucide_icon(Icon::RotateCw, 18.0, 0xc5d7e3)),
                     ),
@@ -260,9 +256,9 @@ impl Render for ScoreTablePage {
                     .gap(px(4.0))
                     .p(px(4.0))
                     .rounded(px(10.0))
-                    .bg(rgb(SUBTLE_BG))
+                    .bg(rgb(theme_colors().subtle))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .child(tab_button(
                         "tab-summary",
                         "Tổng kết theo kỳ",
@@ -391,20 +387,20 @@ fn tab_button(
             gpui::FontWeight::MEDIUM
         })
         .when(active, |this| {
-            this.bg(rgba(crate::ui_config::surface_rgba(PANEL)))
-                .text_color(rgb(0xffffff))
+            this.bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
+                .text_color(rgb(theme_colors().text))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
         })
         .when(!active, |this| {
-            this.text_color(rgb(MUTED))
-                .hover(|style| style.text_color(rgb(0xffffff)))
+            this.text_color(rgb(theme_colors().muted))
+                .hover(|style| style.text_color(rgb(theme_colors().text)))
         })
         .on_mouse_down(MouseButton::Left, on_click)
         .child(lucide_icon(
             icon,
             15.0,
-            if active { 0xffffff } else { MUTED },
+            if active { theme_colors().text } else { theme_colors().muted },
         ))
         .child(label)
         .into_any_element()
@@ -414,9 +410,9 @@ fn card_shell() -> gpui::Div {
     div()
         .w_full()
         .min_w(px(0.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(10.0))
 }
 
@@ -427,7 +423,7 @@ fn message_card(message: &'static str) -> AnyElement {
         .items_center()
         .justify_center()
         .text_size(px(13.0))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme_colors().muted))
         .child(message)
         .into_any_element()
 }
@@ -459,13 +455,13 @@ fn render_summary_tab(report: &ScoreTableResponse) -> AnyElement {
                             div()
                                 .text_size(px(14.0))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                                .text_color(rgb(0xffffff))
+                                .text_color(rgb(theme_colors().text))
                                 .child(term.semester_label.clone()),
                         )
                         .child(
                             div()
                                 .text_size(px(12.0))
-                                .text_color(rgb(MUTED))
+                                .text_color(rgb(theme_colors().muted))
                                 .child(format!(
                                     "TC đăng ký: {} · TC tích lũy: {}",
                                     term.total_credit, term.accumulated_credit
@@ -562,7 +558,7 @@ fn summary_stat_card(label: &str, value: String, value_color: u32) -> AnyElement
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(label.to_owned()),
         )
         .child(
@@ -597,7 +593,7 @@ fn render_lazy_semester_group(
                 .px(px(16.0))
                 .py(px(12.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -605,14 +601,14 @@ fn render_lazy_semester_group(
                     div()
                         .text_size(px(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(group.semester_label.clone()),
                 )
                 .when_some(group.average_point, |this, avg| {
                     this.child(
                         div()
                             .text_size(px(12.0))
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme_colors().muted))
                             .child(format!("TBHK: {avg:.2}")),
                     )
                 }),
@@ -623,13 +619,13 @@ fn render_lazy_semester_group(
                 .px(px(16.0))
                 .py(px(10.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(div().w(px(78.0)).flex_shrink_0().child("Mã môn"))
                 .child(div().flex_1().min_w(px(0.0)).child("Tên môn học"))
                 .child(div().w(px(40.0)).text_right().child("TC"))
@@ -645,7 +641,7 @@ fn render_lazy_semester_group(
                 .px(px(16.0))
                 .py(px(10.0))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child("I — Hoãn thi   ·   M — Điểm miễn   ·   Môn có học lại hoặc cải thiện (không tính vào điểm trung bình chung)"),
         )
         .into_any_element()
@@ -668,7 +664,7 @@ fn render_semester_subject_row(subject: &SemesterSubject) -> AnyElement {
         .px(px(16.0))
         .py(px(10.0))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -677,7 +673,7 @@ fn render_semester_subject_row(subject: &SemesterSubject) -> AnyElement {
             div()
                 .w(px(78.0))
                 .flex_shrink_0()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(subject.subject_code.clone()),
         )
         .child(
@@ -685,7 +681,7 @@ fn render_semester_subject_row(subject: &SemesterSubject) -> AnyElement {
                 .flex_1()
                 .min_w(px(0.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child(subject.subject_name.clone()),
         )
         .child(
@@ -698,28 +694,28 @@ fn render_semester_subject_row(subject: &SemesterSubject) -> AnyElement {
             div()
                 .w(px(48.0))
                 .text_right()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(dash_if_empty(&subject.process_point)),
         )
         .child(
             div()
                 .w(px(48.0))
                 .text_right()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(dash_if_empty(&subject.practice_point)),
         )
         .child(
             div()
                 .w(px(48.0))
                 .text_right()
-                .text_color(rgb(0xe2e8f0))
+                .text_color(rgb(theme_colors().text))
                 .child(dash_if_empty(&subject.midterm_score)),
         )
         .child(
             div()
                 .w(px(48.0))
                 .text_right()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(dash_if_empty(&subject.final_point)),
         )
         .child(
@@ -727,7 +723,7 @@ fn render_semester_subject_row(subject: &SemesterSubject) -> AnyElement {
                 .w(px(64.0))
                 .text_right()
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child(course_point_display),
         )
         .into_any_element()
@@ -814,7 +810,7 @@ fn render_credit_progress_card(accumulated: u32, ctdt: &ByCtdt) -> AnyElement {
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child("Tiến độ tín chỉ"),
         )
         .child(
@@ -825,13 +821,13 @@ fn render_credit_progress_card(accumulated: u32, ctdt: &ByCtdt) -> AnyElement {
                 .text_size(px(13.0))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child("TC tích lũy / TC tốt nghiệp (tạm tính)"),
                 )
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(format!("{accumulated} / {total}")),
                 ),
         )
@@ -843,13 +839,13 @@ fn render_credit_progress_card(accumulated: u32, ctdt: &ByCtdt) -> AnyElement {
                 .text_size(px(13.0))
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child("Trong CTĐT / ngoài CTĐT"),
                 )
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(format!(
                             "{} / {}",
                             ctdt.statistics.credit_in_ctdt, ctdt.statistics.credit_outside
@@ -861,7 +857,7 @@ fn render_credit_progress_card(accumulated: u32, ctdt: &ByCtdt) -> AnyElement {
                 .w_full()
                 .h(px(7.0))
                 .rounded(px(999.0))
-                .bg(rgb(0x253041))
+                .bg(rgb(theme_colors().track))
                 .overflow_hidden()
                 .child(
                     div()
@@ -876,7 +872,7 @@ fn render_credit_progress_card(accumulated: u32, ctdt: &ByCtdt) -> AnyElement {
                 .w_full()
                 .text_right()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(format!("{pct:.0}% hoàn thành (tạm tính)")),
         )
         .into_any_element()
@@ -893,7 +889,7 @@ fn render_ctdt_statistics_card(ctdt: &ByCtdt) -> AnyElement {
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child("Thống kê môn học"),
         )
         .child(
@@ -911,7 +907,7 @@ fn render_ctdt_statistics_card(ctdt: &ByCtdt) -> AnyElement {
                 .child(mini_stat_pill(
                     "Chưa học",
                     stats.not_learned.to_string(),
-                    0xffffff,
+                    theme_colors().text,
                 ))
                 .child(mini_stat_pill(
                     "Ngoài CTĐT",
@@ -926,7 +922,7 @@ fn render_ctdt_statistics_card(ctdt: &ByCtdt) -> AnyElement {
                 .child(mini_stat_pill(
                     "GPA (thang 10)",
                     format_opt_f64(stats.accumulated_gpa),
-                    0xffffff,
+                    theme_colors().text,
                 )),
         )
         .into_any_element()
@@ -938,8 +934,8 @@ fn mini_stat_pill(label: &str, value: String, value_color: u32) -> AnyElement {
         .py(px(7.0))
         .rounded(px(6.0))
         .border_1()
-        .border_color(rgb(BORDER))
-        .bg(rgb(SUBTLE_BG))
+        .border_color(rgb(theme_colors().border))
+        .bg(rgb(theme_colors().subtle))
         .flex()
         .items_center()
         .justify_between()
@@ -947,7 +943,7 @@ fn mini_stat_pill(label: &str, value: String, value_color: u32) -> AnyElement {
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(label.to_owned()),
         )
         .child(
@@ -976,7 +972,7 @@ fn render_foreign_language_card(fl: &ForeignLanguage) -> AnyElement {
             div()
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child("Chuẩn đầu ra Ngoại ngữ"),
         )
         .child(
@@ -1002,18 +998,18 @@ fn render_foreign_language_card(fl: &ForeignLanguage) -> AnyElement {
                 .child(
                     div()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(item.cert_type.clone()),
                 )
                 .child(
                     div()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(format!("Điểm: {}", item.score)),
                 )
                 .when(!item.test_date.is_empty(), |this| {
                     this.child(
                         div()
-                            .text_color(rgb(MUTED))
+                            .text_color(rgb(theme_colors().muted))
                             .child(format!("Ngày thi: {}", item.test_date)),
                     )
                 })
@@ -1043,10 +1039,10 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                 .px(px(16.0))
                 .py(px(12.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .text_size(px(14.0))
                 .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child(format!(
                     "Môn học nằm ngoài danh sách môn học chương trình đào tạo ({})",
                     subjects.len()
@@ -1058,13 +1054,13 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                 .px(px(16.0))
                 .py(px(10.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(div().w(px(78.0)).flex_shrink_0().child("Mã môn"))
                 .child(div().flex_1().min_w(px(0.0)).child("Tên môn học"))
                 .child(div().w(px(210.0)).child("Học kỳ"))
@@ -1077,7 +1073,7 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                 .px(px(16.0))
                 .py(px(10.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
@@ -1086,7 +1082,7 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                     div()
                         .w(px(78.0))
                         .flex_shrink_0()
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(subject.subject_code.clone()),
                 )
                 .child(
@@ -1094,13 +1090,13 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                         .flex_1()
                         .min_w(px(0.0))
                         .font_weight(gpui::FontWeight::MEDIUM)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(subject.subject_name.clone()),
                 )
                 .child(
                     div()
                         .w(px(210.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(subject.semester_label.clone()),
                 )
                 .child(
@@ -1114,7 +1110,7 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                         .w(px(64.0))
                         .text_right()
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(
                             subject
                                 .course_point
@@ -1129,7 +1125,7 @@ fn render_outside_program_card(subjects: &[OutsideProgramSubject]) -> AnyElement
                 .px(px(16.0))
                 .py(px(10.0))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child("Tùy theo chương trình đào tạo, sinh viên có thể lựa chọn các học phần này để tính vào tín chỉ tự do hoặc trường hợp khác nếu có."),
         )
         .into_any_element()
@@ -1160,7 +1156,7 @@ fn render_lazy_program_semester(
                 .px(px(16.0))
                 .py(px(12.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -1168,13 +1164,13 @@ fn render_lazy_program_semester(
                     div()
                         .text_size(px(14.0))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                        .text_color(rgb(0xffffff))
+                        .text_color(rgb(theme_colors().text))
                         .child(format!("{} (CTĐT)", sem.semester_label)),
                 )
                 .child(
                     div()
                         .text_size(px(12.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(format!("TC: {}", sem.total_credit)),
                 ),
         )
@@ -1184,13 +1180,13 @@ fn render_lazy_program_semester(
                 .px(px(16.0))
                 .py(px(10.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .flex()
                 .items_center()
                 .gap(px(8.0))
                 .text_size(px(11.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(div().w(px(78.0)).flex_shrink_0().child("Mã môn"))
                 .child(div().flex_1().min_w(px(0.0)).child("Tên môn học"))
                 .child(div().w(px(40.0)).text_right().child("TC"))
@@ -1232,7 +1228,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
             .w_full()
             .h(px(state.measured_height.unwrap_or(40.0)))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(theme_colors().border))
             .opacity(0.0)
             .into_any_element();
     }
@@ -1241,7 +1237,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
         "in_progress" => ("Đang học", PRIMARY),
         "passed" => ("Đã qua", SUCCESS),
         "retake" => ("Học lại", DANGER),
-        _ => ("Chưa học", MUTED),
+        _ => ("Chưa học", theme_colors().muted),
     };
     let kind_label = if line.subject_required {
         "Bắt buộc"
@@ -1254,7 +1250,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
         .px(px(16.0))
         .py(px(10.0))
         .border_b_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .flex()
         .items_center()
         .gap(px(8.0))
@@ -1264,7 +1260,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
             div()
                 .w(px(78.0))
                 .flex_shrink_0()
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(line.subject_code.clone()),
         )
         .child(
@@ -1272,7 +1268,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
                 .flex_1()
                 .min_w(px(0.0))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child(line.subject_name.clone()),
         )
         .child(
@@ -1288,10 +1284,10 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
                     .py(px(2.0))
                     .rounded(px(5.0))
                     .border_1()
-                    .border_color(rgb(BORDER))
-                    .bg(rgb(SUBTLE_BG))
+                    .border_color(rgb(theme_colors().border))
+                    .bg(rgb(theme_colors().subtle))
                     .text_size(px(11.0))
-                    .text_color(rgb(0xe2e8f0))
+                    .text_color(rgb(theme_colors().text))
                     .child(kind_label),
             ),
         )
@@ -1299,7 +1295,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
             div()
                 .w(px(64.0))
                 .text_right()
-                .text_color(rgb(0xffffff))
+                .text_color(rgb(theme_colors().text))
                 .child(line.course_point.as_deref().unwrap_or("—").to_owned()),
         )
         .child(
@@ -1309,7 +1305,7 @@ fn render_lazy_program_line(line: &ProgramLine, state: &SectionVisibilityState) 
                     .py(px(2.0))
                     .rounded(px(5.0))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .bg(rgba((status_color << 8) | 0x1a))
                     .text_size(px(11.0))
                     .text_color(rgb(status_color))

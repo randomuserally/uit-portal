@@ -39,6 +39,8 @@ pub struct ThemeColors {
     pub muted: u32,
     pub subtle: u32,
     pub track: u32,
+    pub input: u32,
+    pub hover: u32,
 }
 
 impl ThemeColors {
@@ -50,6 +52,8 @@ impl ThemeColors {
             muted: t.text_secondary.as_u32(),
             subtle: t.surface_background.blend(t.text_primary, 0.06).as_u32(),
             track: t.surface_background.blend(t.text_primary, 0.14).as_u32(),
+            input: t.app_background.as_u32(),
+            hover: t.surface_background.blend(t.text_primary, 0.10).as_u32(),
         }
     }
 }

@@ -14,14 +14,8 @@ use crate::api::{
     profile::{ProfileScanItem, StudentProfile},
 };
 use crate::pin_menu::pinnable;
-use crate::ui_config::PortalWidgetType;
+use crate::ui_config::{PortalWidgetType, theme_colors};
 
-const CARD_BG: u32 = 0x0f1420;
-const CARD_BORDER: u32 = 0x1e293b;
-const INPUT_BG: u32 = 0x0a0f1a;
-const INPUT_BORDER: u32 = 0x1e293b;
-const MUTED_TEXT: u32 = 0x94a3b8;
-const DIM_TEXT: u32 = 0x64748b;
 const ACCENT_BLUE: u32 = 0x60a5fa;
 const SUCCESS_GREEN: u32 = 0x34d399;
 
@@ -522,7 +516,7 @@ impl Render for ProfilePage {
             .flex_col()
             .gap(px(16.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xffffff));
+            .text_color(rgb(theme_colors().text));
 
         root = root.child(pinnable(
             self.render_top_bar(cx),
@@ -630,9 +624,9 @@ impl ProfilePage {
                     .items_center()
                     .gap(px(4.0))
                     .p(px(4.0))
-                    .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
+                    .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                     .border_1()
-                    .border_color(rgb(CARD_BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(10.0))
                     .children(ProfileTab::ALL.into_iter().map(|tab| {
                         let active = tab == self.active_tab;
@@ -648,11 +642,11 @@ impl ProfilePage {
                                 gpui::FontWeight::MEDIUM
                             })
                             .bg(if active {
-                                rgb(0x1e293b)
+                                rgb(theme_colors().border)
                             } else {
                                 rgba(0x00000000)
                             })
-                            .text_color(rgb(if active { 0xffffff } else { MUTED_TEXT }))
+                            .text_color(rgb(if active { theme_colors().text } else { theme_colors().muted }))
                             .cursor_pointer()
                             .on_mouse_down(
                                 MouseButton::Left,
@@ -670,9 +664,9 @@ impl ProfilePage {
                         .px(px(10.0))
                         .py(px(6.0))
                         .rounded(px(8.0))
-                        .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
+                        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                         .border_1()
-                        .border_color(rgb(CARD_BORDER))
+                        .border_color(rgb(theme_colors().border))
                         .text_size(px(12.0))
                         .text_color(rgb(ACCENT_BLUE))
                         .child(if has_profile {
@@ -739,7 +733,7 @@ impl ProfilePage {
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(DIM_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child("Chọn \"Kết hôn\" trên website rồi khai thông tin vợ/chồng ở tab Gia đình."),
                             )
                             .into_any_element(),
@@ -804,7 +798,7 @@ impl ProfilePage {
             .child(
                 div()
                     .text_size(px(12.5))
-                    .text_color(rgb(MUTED_TEXT))
+                    .text_color(rgb(theme_colors().muted))
                     .child(format!(
                         "Đang ghi nhận: {}",
                         if pob_text.is_empty() { "—" } else { &pob_text }
@@ -955,12 +949,12 @@ impl ProfilePage {
                             .w_full()
                             .px(px(12.0))
                             .py(px(10.0))
-                            .bg(rgb(INPUT_BG))
+                            .bg(rgb(theme_colors().input))
                             .border_1()
-                            .border_color(rgb(CARD_BORDER))
+                            .border_color(rgb(theme_colors().border))
                             .rounded(px(8.0))
                             .text_size(px(12.0))
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child("Có thay đổi (kết hôn, mất, thay đổi đối tượng ưu tiên, ...)? Vui lòng nộp Giấy chứng nhận tương ứng trên website cổng thông tin để P.CTSV cập nhật."),
                     ),
             ),
@@ -1065,7 +1059,7 @@ impl ProfilePage {
                         .w(px(42.0))
                         .h(px(42.0))
                         .rounded(px(21.0))
-                        .bg(rgb(0x1e293b))
+                        .bg(rgb(theme_colors().border))
                         .flex()
                         .items_center()
                         .justify_center()
@@ -1093,7 +1087,7 @@ impl ProfilePage {
                             this.child(
                                 div()
                                     .text_size(px(12.0))
-                                    .text_color(rgb(MUTED_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child(occupation),
                             )
                         })
@@ -1212,7 +1206,7 @@ impl ProfilePage {
                                 .w_full()
                                 .py(px(10.0))
                                 .border_b_1()
-                                .border_color(rgb(CARD_BORDER))
+                                .border_color(rgb(theme_colors().border))
                                 .flex()
                                 .items_center()
                                 .gap(px(16.0))
@@ -1221,7 +1215,7 @@ impl ProfilePage {
                                         .w(px(210.0))
                                         .text_size(px(11.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED_TEXT))
+                                        .text_color(rgb(theme_colors().muted))
                                         .child("TÍN CHỈ TÍCH LŨY"),
                                 )
                                 .child(
@@ -1245,7 +1239,7 @@ impl ProfilePage {
                                                 .w(px(120.0))
                                                 .h(px(6.0))
                                                 .rounded(px(3.0))
-                                                .bg(rgb(0x1e293b))
+                                                .bg(rgb(theme_colors().border))
                                                 .child(
                                                     div()
                                                         .h_full()
@@ -1257,7 +1251,7 @@ impl ProfilePage {
                                         .child(
                                             div()
                                                 .text_size(px(12.0))
-                                                .text_color(rgb(MUTED_TEXT))
+                                                .text_color(rgb(theme_colors().muted))
                                                 .child(format!("{pct:.1}%")),
                                         ),
                                 ),
@@ -1280,7 +1274,7 @@ impl ProfilePage {
                                         .w(px(210.0))
                                         .text_size(px(11.0))
                                         .font_weight(gpui::FontWeight::SEMIBOLD)
-                                        .text_color(rgb(MUTED_TEXT))
+                                        .text_color(rgb(theme_colors().muted))
                                         .child("TRẠNG THÁI"),
                                 )
                                 .child(
@@ -1416,12 +1410,12 @@ impl ProfilePage {
                 div()
                     .w_full()
                     .p(px(16.0))
-                    .bg(rgb(INPUT_BG))
+                    .bg(rgb(theme_colors().input))
                     .border_1()
-                    .border_color(rgb(CARD_BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(8.0))
                     .text_size(px(13.0))
-                    .text_color(rgb(MUTED_TEXT))
+                    .text_color(rgb(theme_colors().muted))
                     .child(if self.loading {
                         "Đang tải danh sách hồ sơ scan…"
                     } else {
@@ -1433,16 +1427,16 @@ impl ProfilePage {
             for item in items {
                 let is_valid = item.status.as_deref() == Some("valid");
                 let badge_bg = if is_valid { 0x065f4655 } else { 0x1e293b88 };
-                let badge_text = if is_valid { SUCCESS_GREEN } else { MUTED_TEXT };
+                let badge_text = if is_valid { SUCCESS_GREEN } else { theme_colors().muted };
                 let has_image = item.image_base64.is_some();
 
                 grid = grid.child(
                     div()
                         .w(px(320.0))
                         .p(px(14.0))
-                        .bg(rgb(INPUT_BG))
+                        .bg(rgb(theme_colors().input))
                         .border_1()
-                        .border_color(rgb(CARD_BORDER))
+                        .border_color(rgb(theme_colors().border))
                         .rounded(px(10.0))
                         .flex()
                         .flex_col()
@@ -1475,7 +1469,7 @@ impl ProfilePage {
                         .child(
                             div()
                                 .text_size(px(11.5))
-                                .text_color(rgb(DIM_TEXT))
+                                .text_color(rgb(theme_colors().muted))
                                 .child(if has_image {
                                     "Đã nộp tệp đính kèm"
                                 } else {
@@ -1486,7 +1480,7 @@ impl ProfilePage {
                             this.child(
                                 div()
                                     .text_size(px(11.5))
-                                    .text_color(rgb(MUTED_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child(format!("🔒 {reason}")),
                             )
                         }),
@@ -1536,12 +1530,12 @@ impl ProfilePage {
             card = card.child(
                 div()
                     .p(px(14.0))
-                    .bg(rgb(INPUT_BG))
+                    .bg(rgb(theme_colors().input))
                     .border_1()
-                    .border_color(rgb(CARD_BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(8.0))
                     .text_size(px(13.0))
-                    .text_color(rgb(MUTED_TEXT))
+                    .text_color(rgb(theme_colors().muted))
                     .child("Chưa có dữ liệu khen thưởng."),
             );
         } else {
@@ -1550,9 +1544,9 @@ impl ProfilePage {
                 list = list.child(
                     div()
                         .p(px(10.0))
-                        .bg(rgb(INPUT_BG))
+                        .bg(rgb(theme_colors().input))
                         .border_1()
-                        .border_color(rgb(CARD_BORDER))
+                        .border_color(rgb(theme_colors().border))
                         .rounded(px(8.0))
                         .text_size(px(13.0))
                         .child(value_to_display(Some(&item)).unwrap_or_else(|| "—".to_owned())),
@@ -1635,9 +1629,9 @@ impl ProfilePage {
                     .items_center()
                     .gap(px(4.0))
                     .p(px(4.0))
-                    .bg(rgb(INPUT_BG))
+                    .bg(rgb(theme_colors().input))
                     .border_1()
-                    .border_color(rgb(CARD_BORDER))
+                    .border_color(rgb(theme_colors().border))
                     .rounded(px(9.0))
                     .child(address_mode_pill(
                         format!("{prefix}-addr-after"),
@@ -1676,16 +1670,16 @@ impl ProfilePage {
                 .flex_shrink_0()
                 .text_size(px(10.5))
                 .font_weight(gpui::FontWeight::MEDIUM)
-                .text_color(rgb(DIM_TEXT))
+                .text_color(rgb(theme_colors().muted))
                 .child("🔒 KHÓA")
                 .into_any_element(),
             FieldBadge::None => div().into_any_element(),
         };
 
         let mut text_div = if value.is_empty() {
-            div().text_color(rgb(DIM_TEXT)).child("—")
+            div().text_color(rgb(theme_colors().muted)).child("—")
         } else {
-            div().text_color(rgb(0xe2e8f0)).child(value)
+            div().text_color(rgb(theme_colors().text)).child(value)
         };
         if !multiline {
             text_div = text_div
@@ -1701,9 +1695,9 @@ impl ProfilePage {
             .overflow_hidden()
             .px(px(12.0))
             .py(px(9.0))
-            .bg(rgb(INPUT_BG))
+            .bg(rgb(theme_colors().input))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(7.0))
             .text_size(px(13.0))
             .child(text_div);
@@ -1738,7 +1732,7 @@ impl ProfilePage {
                             .text_ellipsis()
                             .text_size(px(11.0))
                             .font_weight(gpui::FontWeight::SEMIBOLD)
-                            .text_color(rgb(MUTED_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child(label.to_owned()),
                     )
                     .child(badge_el),
@@ -1753,7 +1747,7 @@ impl ProfilePage {
             .w_full()
             .py(px(10.0))
             .border_b_1()
-            .border_color(rgb(CARD_BORDER))
+            .border_color(rgb(theme_colors().border))
             .flex()
             .items_center()
             .gap(px(16.0))
@@ -1762,7 +1756,7 @@ impl ProfilePage {
                     .w(px(210.0))
                     .text_size(px(11.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
-                    .text_color(rgb(MUTED_TEXT))
+                    .text_color(rgb(theme_colors().muted))
                     .child(label.to_owned()),
             )
             .child(
@@ -1775,9 +1769,9 @@ impl ProfilePage {
                     .text_size(px(13.0))
                     .font_weight(gpui::FontWeight::MEDIUM)
                     .text_color(if value.is_empty() {
-                        rgb(DIM_TEXT)
+                        rgb(theme_colors().muted)
                     } else {
-                        rgb(0xf8fafc)
+                        rgb(theme_colors().text)
                     })
                     .child(if value.is_empty() {
                         "—".to_owned()
@@ -1795,9 +1789,9 @@ impl ProfilePage {
             .flex_1()
             .min_w(px(210.0))
             .p(px(12.0))
-            .bg(rgb(INPUT_BG))
+            .bg(rgb(theme_colors().input))
             .border_1()
-            .border_color(rgb(INPUT_BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(8.0))
             .flex()
             .items_start()
@@ -1815,7 +1809,7 @@ impl ProfilePage {
                     .items_center()
                     .justify_center()
                     .text_size(px(11.0))
-                    .text_color(rgb(0xe2e8f0))
+                    .text_color(rgb(theme_colors().text))
                     .child(if checked { "✓" } else { "" }),
             )
             .child(
@@ -1838,14 +1832,14 @@ impl ProfilePage {
                             .child(
                                 div()
                                     .text_size(px(11.0))
-                                    .text_color(rgb(DIM_TEXT))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child("🔒"),
                             ),
                     )
                     .child(
                         div()
                             .text_size(px(11.5))
-                            .text_color(rgb(DIM_TEXT))
+                            .text_color(rgb(theme_colors().muted))
                             .child(subtitle.to_owned()),
                     ),
             )
@@ -1858,9 +1852,9 @@ fn section_card(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
     div()
         .w_full()
         .p(px(20.0))
-        .bg(rgba(crate::ui_config::surface_rgba(CARD_BG)))
+        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
         .border_1()
-        .border_color(rgb(CARD_BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(12.0))
         .flex()
         .flex_col()
@@ -1886,7 +1880,7 @@ fn section_card(icon: Icon, title: &str, subtitle: &str) -> gpui::Div {
                 .child(
                     div()
                         .text_size(px(12.5))
-                        .text_color(rgb(MUTED_TEXT))
+                        .text_color(rgb(theme_colors().muted))
                         .child(subtitle.to_owned()),
                 ),
         )
@@ -1904,7 +1898,7 @@ fn address_mode_pill(
         .py(px(6.0))
         .rounded(px(7.0))
         .bg(if active {
-            rgb(0x1e293b)
+            rgb(theme_colors().border)
         } else {
             rgba(0x00000000)
         })
@@ -1914,7 +1908,7 @@ fn address_mode_pill(
         } else {
             gpui::FontWeight::MEDIUM
         })
-        .text_color(rgb(if active { 0xffffff } else { MUTED_TEXT }))
+        .text_color(rgb(if active { theme_colors().text } else { theme_colors().muted }))
         .cursor_pointer()
         .on_mouse_down(MouseButton::Left, on_click)
         .child(label.to_owned())
@@ -1950,9 +1944,9 @@ fn small_pill(text: &str) -> AnyElement {
         .px(px(7.0))
         .py(px(2.0))
         .rounded(px(5.0))
-        .bg(rgb(0x1e293b))
+        .bg(rgb(theme_colors().border))
         .text_size(px(11.0))
-        .text_color(rgb(MUTED_TEXT))
+        .text_color(rgb(theme_colors().muted))
         .child(text.to_owned())
         .into_any_element()
 }
