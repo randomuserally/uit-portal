@@ -1,3 +1,4 @@
+pub mod article;
 pub mod auth;
 #[path = "conductScore.rs"]
 pub mod conduct_score;
