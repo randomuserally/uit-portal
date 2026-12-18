@@ -9,11 +9,8 @@ use lucide_static_svg::Icon;
 
 use crate::api::{auth, conduct_score as conduct_score_api};
 use crate::pin_menu::pinnable;
-use crate::ui_config::PortalWidgetType;
+use crate::ui_config::{PortalWidgetType, theme_colors};
 
-const PANEL: u32 = 0x0f1420;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
 const SECTION_FADE_IN_DURATION_SECS: f32 = 0.22;
 const SECTION_FADE_OUT_DURATION_SECS: f32 = 0.18;
 const VIEWPORT_OVERSCAN_PX: f32 = 40.0;
@@ -184,7 +181,7 @@ impl Render for ConductScorePage {
             .flex_col()
             .gap(px(14.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xe4f0f4))
+            .text_color(rgb(theme_colors().text))
             .child(
                 div()
                     .w_full()
@@ -199,9 +196,9 @@ impl Render for ConductScorePage {
                                 .justify_between()
                                 .gap(px(12.0))
                                 .p(px(18.0))
-                                .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                                .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                                 .border_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(theme_colors().border))
                                 .rounded(px(8.0))
                                 .child(
                                     div()
@@ -217,7 +214,7 @@ impl Render for ConductScorePage {
                                                 .child("Tổng điểm"),
                                         )
                                         .child(
-                                            div().text_size(px(12.0)).text_color(rgb(MUTED)).child(
+                                            div().text_size(px(12.0)).text_color(rgb(theme_colors().muted)).child(
                                                 report
                                                     .as_ref()
                                                     .map(|report| report.board_name.clone())
@@ -254,13 +251,13 @@ impl Render for ConductScorePage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+                            .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(theme_colors().border))
                             .rounded(px(8.0))
                             .cursor_pointer()
                             .when(self.loading, |this| this.opacity(0.5))
-                            .hover(|style| style.bg(rgb(0x1b2b40)))
+                            .hover(|style| style.bg(rgb(theme_colors().hover)))
                             .on_click(cx.listener(|this, _, _, cx| this.load(cx)))
                             .child(
                                 svg()
@@ -270,7 +267,7 @@ impl Render for ConductScorePage {
                                     ))
                                     .w(px(20.0))
                                     .h(px(20.0))
-                                    .text_color(rgb(0xc5d7e3)),
+                                    .text_color(rgb(theme_colors().muted)),
                             ),
                     ),
             )
@@ -346,12 +343,12 @@ fn message_card(message: &'static str) -> impl IntoElement {
     div()
         .w_full()
         .p(px(18.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(8.0))
         .text_size(px(13.0))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme_colors().muted))
         .child(message)
 }
 
@@ -385,9 +382,9 @@ fn render_top_section(
         .flex_col()
         .gap(px(10.0))
         .p(px(14.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(8.0))
         .child(section_header(section, collapse_key, collapsed, cx))
         .when(!collapsed, |this| {
@@ -474,9 +471,9 @@ fn render_lazy_subsection(
             .w_full()
             .min_w(px(0.0))
             .h(px(placeholder_height))
-            .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+            .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(8.0))
             .opacity(0.0)
             .into_any_element();
@@ -498,9 +495,9 @@ fn render_lazy_subsection(
         .flex_col()
         .gap(px(10.0))
         .p(px(14.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(theme_colors().panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(8.0))
         .opacity(state.opacity)
         .child(section_header(section, collapse_key, collapsed, cx))
@@ -549,7 +546,7 @@ fn section_header(
         .justify_between()
         .gap(px(10.0))
         .cursor_pointer()
-        .hover(|style| style.bg(rgba(0x1e293b44)))
+        .hover(|style| style.bg(rgba((theme_colors().border << 8) | 0x44)))
         .on_click(cx.listener(move |this, _, _, cx| {
             if !this.collapsed_sections.insert(collapse_key) {
                 this.collapsed_sections.remove(&collapse_key);
@@ -576,7 +573,7 @@ fn section_header(
                 ))
                 .w(px(16.0))
                 .h(px(16.0))
-                .text_color(rgb(MUTED)),
+                .text_color(rgb(theme_colors().muted)),
         )
         .when_some(section.total.clone(), |this, total| {
             this.child(
@@ -599,10 +596,10 @@ fn render_activities(
         .flex()
         .flex_row()
         .items_center()
-        .bg(rgb(0x131e2d))
+        .bg(rgb(theme_colors().subtle))
         .text_size(px(10.0))
         .font_weight(gpui::FontWeight::BOLD)
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme_colors().muted))
         .child(
             div()
                 .flex_1()
@@ -672,7 +669,7 @@ fn render_activities(
                 .flex()
                 .flex_col()
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .rounded(px(6.0))
                 .overflow_hidden()
                 .child(heading)
@@ -689,9 +686,9 @@ fn render_activities(
                         .flex_row()
                         .items_center()
                         .border_t_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(rgb(theme_colors().border))
                         .text_size(px(10.0))
-                        .text_color(rgb(0xd4e1e8))
+                        .text_color(rgb(theme_colors().text))
                         .when(activity.participated == Some(true), |this| {
                             this.bg(rgba(0x065f4633))
                         })
