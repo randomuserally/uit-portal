@@ -357,6 +357,73 @@ pub fn theme_from_json(text: &str) -> Result<ThemeConfig> {
     Ok(config.theme)
 }
 
+pub const UI_PACK_FORMAT: &str = "uit-ui-pack";
+pub const UI_PACK_VERSION: u64 = 1;
+
+/// Drops everything that points at files on this machine (custom tab icons, image widgets),
+/// so a pack is portable and an imported one cannot reference foreign paths.
+fn strip_local_assets(config: &mut UiConfig) {
+    strip_sidebar_assets(&mut config.sidebar);
+    strip_dashboard_assets(&mut config.dashboard);
+}
+
+fn strip_sidebar_assets(sidebar: &mut SidebarConfig) {
+    sidebar
+        .tab_icons
+        .retain(|_, icon| matches!(icon, IconSource::Builtin(_)));
+}
+
+fn strip_dashboard_assets(dashboard: &mut CustomDashboardConfig) {
+    dashboard
+        .widgets
+        .retain(|w| !matches!(w.kind, WidgetKind::MediaCard { .. }));
+}
+
+/// "UI pack" file: theme + sidebar layout + "Trang của tôi" layout. Its keys match `ui_config.json`.
+pub fn pack_to_json(config: &UiConfig) -> String {
+    let mut c = config.clone();
+    strip_local_assets(&mut c);
+    let value = serde_json::json!({
+        "format": UI_PACK_FORMAT,
+        "version": UI_PACK_VERSION,
+        "theme": c.theme,
+        "sidebar": c.sidebar,
+        "dashboard": c.dashboard,
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"
+}
+
+/// Applies a pack, a whole `ui_config.json`, or a bare theme object on top of `current`.
+/// Returns the new config and the parts that were found. Nothing is changed on error.
+pub fn apply_pack_json(current: &UiConfig, text: &str) -> Result<(UiConfig, Vec<&'static str>)> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).context("the file is not valid JSON")?;
+    if let Some(version) = value.get("version").and_then(|v| v.as_u64()) {
+        if version > UI_PACK_VERSION {
+            bail!("this file was made by a newer app version (pack version {version})");
+        }
+    }
+    let mut next = current.clone();
+    let mut parts = Vec::new();
+    let part = |key: &str| value.get(key).filter(|v| v.is_object()).cloned();
+    if let Some(v) = part("sidebar") {
+        next.sidebar = serde_json::from_value(v).context("invalid `sidebar` section")?;
+        strip_sidebar_assets(&mut next.sidebar);
+        parts.push("thanh bên");
+    }
+    if let Some(v) = part("dashboard") {
+        next.dashboard = serde_json::from_value(v).context("invalid `dashboard` section")?;
+        strip_dashboard_assets(&mut next.dashboard);
+        parts.push("Trang của tôi");
+    }
+    if part("theme").is_some() || parts.is_empty() {
+        next.theme = theme_from_json(text)?;
+        parts.insert(0, "theme");
+    }
+    next.sanitize();
+    Ok((next, parts))
+}
+
 pub struct ThemePreset {
     pub name: &'static str,
     pub primary_accent: u32,
@@ -1396,6 +1463,41 @@ fn fnv1a_128_hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_pack_round_trips_layout_and_drops_local_assets() {
+        let mut config = UiConfig::default();
+        config.theme.primary_accent = HexColor::new(0x123456);
+        config.sidebar.rename_tab(Tab::BangDiem, "Điểm".to_owned());
+        config
+            .sidebar
+            .tab_icons
+            .insert(Tab::BangDiem, IconSource::CustomImage("a/b.png".into()));
+        config.dashboard.create_starter_widgets();
+        let before = config.dashboard.widgets.len();
+        config.dashboard.add_widget(
+            "img".into(),
+            WidgetKind::MediaCard {
+                asset_path: "x.png".into(),
+                object_fit: MediaObjectFit::default(),
+                overlay_text: None,
+            },
+        );
+        let json = pack_to_json(&config);
+        let (loaded, parts) = apply_pack_json(&UiConfig::default(), &json).unwrap();
+        assert_eq!(parts, vec!["theme", "thanh bên", "Trang của tôi"]);
+        assert_eq!(loaded.theme, config.theme);
+        assert_eq!(loaded.sidebar.tab_labels, config.sidebar.tab_labels);
+        assert!(loaded.sidebar.tab_icons.is_empty());
+        assert_eq!(loaded.dashboard.widgets.len(), before);
+        // bare theme file still works and leaves the layout alone
+        let (t, parts) = apply_pack_json(&config, &theme_to_json(&config.theme)).unwrap();
+        assert_eq!(parts, vec!["theme"]);
+        assert_eq!(t.dashboard.widgets.len(), config.dashboard.widgets.len());
+        assert_eq!(t.sidebar.tab_icons, config.sidebar.tab_icons);
+        assert!(apply_pack_json(&config, r#"{"version": 99, "theme": {}}"#).is_err());
+        assert!(apply_pack_json(&config, r#"{"sidebar": {"groups": 5}}"#).is_err());
+    }
+
     #[test]
     fn theme_json_round_trips_and_rejects_foreign_files() {
         let mut theme = ThemeConfig::default();
