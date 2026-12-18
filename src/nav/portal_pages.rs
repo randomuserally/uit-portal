@@ -3,20 +3,77 @@
 //! shared renderer draws as stat tiles, tables, key/value rows and status badges.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::anyhow;
-use chrono::{Local, NaiveDate};
-use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px, relative, rgb, rgba};
+use chrono::{Datelike, Local, NaiveDate};
+use gpui::{
+    div, img, prelude::*, px, relative, rgb, rgba, Context, FontStyle, HighlightStyle, Image,
+    ImageFormat, InteractiveText, IntoElement, ObjectFit, Render, StyledText, UnderlineStyle,
+    Window,
+};
 use serde_json::Value;
 
+use crate::api::announcements;
+use crate::api::article::{self, Article, Block, Run};
 use crate::api::{auth, portal_pages};
 use crate::tabs::Tab;
+use crate::ui_config::ThemeConfig;
 
-const PANEL: u32 = 0x0f1420;
-const TILE: u32 = 0x151c2c;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
-const ACCENT: u32 = 0x38bdf8;
+/// Colours for the info cards, derived from the app theme so they follow the user's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    panel: u32,
+    tile: u32,
+    border: u32,
+    muted: u32,
+    text: u32,
+    accent: u32,
+    link: u32,
+    on_accent: u32,
+    good: u32,
+    warn: u32,
+    bad: u32,
+}
+
+impl Palette {
+    pub fn from_theme(t: &ThemeConfig) -> Self {
+        let light = t.surface_background.relative_luminance() > 0.4;
+        let (good, warn, bad) = if light {
+            (0x059669, 0xb45309, 0xdc2626)
+        } else {
+            (0x34d399, 0xfbbf24, 0xf87171)
+        };
+        Self {
+            panel: t.surface_background.as_u32(),
+            tile: t.surface_background.blend(t.text_primary, 0.05).as_u32(),
+            border: t.border_color.as_u32(),
+            muted: t.text_secondary.as_u32(),
+            text: t.text_primary.as_u32(),
+            accent: t.primary_accent.as_u32(),
+            link: t.primary_accent.blend(t.text_primary, 0.5).as_u32(),
+            on_accent: t.active_text_on_accent().as_u32(),
+            good,
+            warn,
+            bad,
+        }
+    }
+
+    fn tone(&self, tone: Tone) -> u32 {
+        match tone {
+            Tone::Neutral => self.muted,
+            Tone::Good => self.good,
+            Tone::Warn => self.warn,
+            Tone::Bad => self.bad,
+        }
+    }
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::from_theme(&ThemeConfig::default())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Tone {
@@ -27,27 +84,18 @@ pub enum Tone {
     Bad,
 }
 
-impl Tone {
-    fn color(self) -> u32 {
-        match self {
-            Tone::Neutral => MUTED,
-            Tone::Good => 0x34d399,
-            Tone::Warn => 0xfbbf24,
-            Tone::Bad => 0xf87171,
-        }
-    }
-}
-
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Cell {
     pub main: String,
     pub sub: Option<String>,
+    /// Opens in the browser when the cell is clicked.
+    pub link: Option<String>,
 }
 
 fn cell(main: impl Into<String>) -> Cell {
     Cell {
         main: main.into(),
-        sub: None,
+        ..Default::default()
     }
 }
 
@@ -55,6 +103,7 @@ fn cell2(main: impl Into<String>, sub: impl Into<String>) -> Cell {
     Cell {
         main: main.into(),
         sub: Some(sub.into()),
+        link: None,
     }
 }
 
@@ -77,6 +126,19 @@ fn table(headers: &[&str], weights: &[f32], rows: Vec<Vec<Cell>>) -> Table {
         rows,
         highlight: None,
     }
+}
+
+/// One announcement in the notices list.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeedItem {
+    pub title: String,
+    pub slug: Option<String>,
+    /// `(slug, name)` of each category.
+    pub tags: Vec<(String, String)>,
+    pub meta: Option<String>,
+    pub day: Option<NaiveDate>,
+    pub time: String,
+    pub featured: bool,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -220,6 +282,72 @@ fn kv(v: &Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 // ---- Exam schedule ------------------------------------------------------------------------
+
+fn strings(v: &Value) -> Vec<String> {
+    v.as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Items and (when given) the total count from one page of `/api/public/announcements`.
+fn parse_feed(v: &Value) -> Option<(Vec<FeedItem>, Option<u64>)> {
+    let items = v["items"].as_array()?;
+    let feed = items
+        .iter()
+        .map(|i| {
+            let slug = i["slug"].as_str().unwrap_or("");
+            // Only plain slugs are kept, so an odd value can never alter the article URL.
+            let slug = (!slug.is_empty()
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.%".contains(&b)))
+            .then(|| slug.to_owned());
+            let when =
+                chrono::DateTime::parse_from_rfc3339(i["publish_date"].as_str().unwrap_or(""))
+                    .ok()
+                    .map(|d| d.with_timezone(&Local).naive_local());
+            FeedItem {
+                title: text(&i["title"]),
+                slug,
+                tags: strings(&i["category_slugs"])
+                    .into_iter()
+                    .zip(strings(&i["category_names"]))
+                    .collect(),
+                meta: note(i, "department_name"),
+                day: when.map(|d| d.date()),
+                time: when.map_or_else(String::new, |d| d.format("%H:%M").to_string()),
+                featured: i["is_featured"].as_bool() == Some(true),
+            }
+        })
+        .collect();
+    Some((feed, v["total"].as_u64()))
+}
+
+fn weekday_vi(d: chrono::Weekday) -> &'static str {
+    use chrono::Weekday::*;
+    match d {
+        Mon => "Thứ Hai",
+        Tue => "Thứ Ba",
+        Wed => "Thứ Tư",
+        Thu => "Thứ Năm",
+        Fri => "Thứ Sáu",
+        Sat => "Thứ Bảy",
+        Sun => "Chủ nhật",
+    }
+}
+
+fn day_label(day: NaiveDate, today: NaiveDate) -> String {
+    match (today - day).num_days() {
+        0 => "Hôm nay".to_owned(),
+        1 => "Hôm qua".to_owned(),
+        _ => format!("{}, {}", weekday_vi(day.weekday()), day.format("%d/%m/%Y")),
+    }
+}
 
 fn exam_kind(code: &str) -> String {
     match code {
@@ -898,6 +1026,94 @@ struct TabState {
 pub struct PortalPage {
     tab: Tab,
     tabs: HashMap<Tab, TabState>,
+    palette: Palette,
+    notices: NoticeFeed,
+    article: Option<ArticleView>,
+    /// Downloaded article images by URL (kept until logout).
+    images: HashMap<String, ImageState>,
+}
+
+/// Categories that always get a chip, even when none of the loaded posts carries them.
+/// `thong-bao` is the parent of the other notice categories (general notices).
+const PINNED_CATEGORIES: &[(&str, &str)] = &[
+    ("thong-bao", "Thông báo chung"),
+    ("thong-bao-nghi-bu", "Thông báo Nghỉ - Bù"),
+];
+
+#[derive(Default)]
+struct NoticeFeed {
+    items: Vec<FeedItem>,
+    total: Option<u64>,
+    page: u32,
+    /// Size of the last page received (decides "load more" when the total is unknown).
+    last_len: usize,
+    /// Selected category slug (`None` = all); filtering is done by the server.
+    category: Option<String>,
+    /// `(slug, name)` chips, most frequent first.
+    categories: Vec<(String, String)>,
+    loading: bool,
+    error: Option<String>,
+    request_id: u64,
+}
+
+impl NoticeFeed {
+    fn has_more(&self) -> bool {
+        match self.total {
+            Some(total) => (self.items.len() as u64) < total,
+            None => self.last_len >= announcements::PAGE_SIZE as usize,
+        }
+    }
+
+    /// Pinned categories first, then the ones seen in the loaded posts.
+    fn chips(&self) -> Vec<(String, String)> {
+        let pinned = PINNED_CATEGORIES
+            .iter()
+            .map(|(s, n)| ((*s).to_owned(), (*n).to_owned()));
+        pinned
+            .clone()
+            .chain(
+                self.categories
+                    .iter()
+                    .filter(|(s, _)| !pinned.clone().any(|(p, _)| p == *s))
+                    .cloned(),
+            )
+            .collect()
+    }
+
+    /// Keeps the chip list stable while filtering: it is rebuilt only from unfiltered pages.
+    fn update_categories(&mut self, rebuild: bool) {
+        if rebuild {
+            let mut counts: Vec<((String, String), usize)> = Vec::new();
+            for tag in self.items.iter().flat_map(|i| &i.tags) {
+                match counts.iter_mut().find(|(t, _)| t == tag) {
+                    Some((_, n)) => *n += 1,
+                    None => counts.push((tag.clone(), 1)),
+                }
+            }
+            counts.sort_by(|a, b| b.1.cmp(&a.1));
+            self.categories = counts.into_iter().map(|(t, _)| t).take(12).collect();
+        }
+    }
+}
+
+enum ImageState {
+    Loading,
+    /// Image and its display width in pixels.
+    Ready(Arc<Image>, f32),
+    Failed,
+}
+
+/// Widest an article image is drawn (it is clipped, not rescaled, in narrower windows).
+const MAX_IMAGE_WIDTH: f32 = 640.0;
+const MAX_IMAGES_PER_ARTICLE: usize = 12;
+
+struct ArticleView {
+    slug: String,
+    title: String,
+    loading: bool,
+    error: Option<String>,
+    data: Option<Article>,
+    request_id: u64,
 }
 
 impl PortalPage {
@@ -905,16 +1121,31 @@ impl PortalPage {
         Self {
             tab: Tab::default(),
             tabs: HashMap::new(),
+            palette: Palette::default(),
+            notices: NoticeFeed::default(),
+            article: None,
+            images: HashMap::new(),
         }
     }
 
+    /// Called by the sidebar on every render; does nothing unless the theme actually changed.
+    pub fn set_theme(&mut self, theme: &ThemeConfig) {
+        self.palette = Palette::from_theme(theme);
+    }
+
     pub fn is_loading(&self) -> bool {
-        self.tabs.values().any(|s| s.loading)
+        self.notices.loading || self.tabs.values().any(|s| s.loading)
     }
 
     /// Show `tab` and (re)load its data.
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
         self.tab = tab;
+        self.article = None;
+        if tab == Tab::ThongBao {
+            self.notices.category = None;
+            self.load_notices(true, cx);
+            return;
+        }
         let state = self.tabs.entry(tab).or_default();
         if state.loading {
             cx.notify();
@@ -950,13 +1181,175 @@ impl PortalPage {
         .detach();
     }
 
+    fn open_article(&mut self, slug: String, title: String, cx: &mut Context<Self>) {
+        let request_id = self
+            .article
+            .as_ref()
+            .map_or(1, |a| a.request_id.wrapping_add(1));
+        self.article = Some(ArticleView {
+            slug: slug.clone(),
+            title,
+            loading: true,
+            error: None,
+            data: None,
+            request_id,
+        });
+        cx.notify();
+        let receiver = auth::run_on_tokio(async move { article::fetch(&slug).await });
+        cx.spawn(async move |this, cx| {
+            let result = match receiver {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("portal network worker stopped unexpectedly"))),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let Some(view) = this.article.as_mut().filter(|a| a.request_id == request_id)
+                else {
+                    return;
+                };
+                view.loading = false;
+                match result {
+                    Ok(data) => {
+                        let urls: Vec<String> = data
+                            .blocks
+                            .iter()
+                            .filter_map(|b| match b {
+                                Block::Image(u) if article::is_uit_image_url(u) => Some(u.clone()),
+                                _ => None,
+                            })
+                            .take(MAX_IMAGES_PER_ARTICLE)
+                            .collect();
+                        view.data = Some(data);
+                        this.load_images(urls, cx);
+                    }
+                    Err(error) => view.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn load_notices(&mut self, reset: bool, cx: &mut Context<Self>) {
+        let feed = &mut self.notices;
+        if feed.loading && !reset {
+            return;
+        }
+        if reset {
+            feed.items.clear();
+            feed.total = None;
+            feed.page = 0;
+            feed.last_len = 0;
+        }
+        feed.loading = true;
+        feed.error = None;
+        feed.request_id = feed.request_id.wrapping_add(1);
+        let (request_id, page, category) = (feed.request_id, feed.page + 1, feed.category.clone());
+        cx.notify();
+        let receiver =
+            auth::run_on_tokio(
+                async move { announcements::fetch(category.as_deref(), page).await },
+            );
+        cx.spawn(async move |this, cx| {
+            let result = match receiver {
+                Ok(receiver) => receiver
+                    .await
+                    .unwrap_or_else(|_| Err(anyhow!("portal network worker stopped unexpectedly"))),
+                Err(error) => Err(error),
+            };
+            let _ = this.update(cx, |this, cx| {
+                let feed = &mut this.notices;
+                if feed.request_id != request_id {
+                    return;
+                }
+                feed.loading = false;
+                let parsed = result.and_then(|v| {
+                    parse_feed(&v)
+                        .ok_or_else(|| anyhow!("Không đọc được danh sách thông báo từ cổng."))
+                });
+                match parsed {
+                    Ok((items, total)) => {
+                        feed.page = page;
+                        feed.last_len = items.len();
+                        if total.is_some() {
+                            feed.total = total;
+                        }
+                        for item in items {
+                            let seen = item.slug.is_some()
+                                && feed.items.iter().any(|x| x.slug == item.slug);
+                            if !seen {
+                                feed.items.push(item);
+                            }
+                        }
+                        let rebuild = feed.category.is_none() && page == 1;
+                        feed.update_categories(rebuild);
+                    }
+                    Err(error) => feed.error = Some(format!("{error:#}")),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn set_notice_category(&mut self, category: Option<String>, cx: &mut Context<Self>) {
+        if self.notices.category != category {
+            self.notices.category = category;
+            self.load_notices(true, cx);
+        }
+    }
+
+    fn load_images(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
+        for url in urls {
+            if self.images.contains_key(&url) {
+                continue;
+            }
+            self.images.insert(url.clone(), ImageState::Loading);
+            let fetch_url = url.clone();
+            let receiver =
+                auth::run_on_tokio(async move { article::fetch_image(&fetch_url).await });
+            cx.spawn(async move |this, cx| {
+                let loaded = match receiver {
+                    Ok(receiver) => receiver.await.ok().and_then(Result::ok),
+                    Err(_) => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let state = loaded
+                        .and_then(|l| {
+                            let format = match l.format {
+                                image::ImageFormat::Png => ImageFormat::Png,
+                                image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+                                image::ImageFormat::WebP => ImageFormat::Webp,
+                                image::ImageFormat::Gif => ImageFormat::Gif,
+                                image::ImageFormat::Bmp => ImageFormat::Bmp,
+                                _ => return None,
+                            };
+                            let width = (l.width as f32).min(MAX_IMAGE_WIDTH);
+                            Some(ImageState::Ready(
+                                Arc::new(Image::from_bytes(format, l.bytes)),
+                                width,
+                            ))
+                        })
+                        .unwrap_or(ImageState::Failed);
+                    this.images.insert(url, state);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.tabs.clear();
+        self.article = None;
+        self.images.clear();
+        self.notices = NoticeFeed::default();
         cx.notify();
     }
 }
 
-fn card() -> gpui::Div {
+fn card(p: Palette) -> gpui::Div {
     div()
         .w_full()
         .min_w(px(0.0))
@@ -964,14 +1357,14 @@ fn card() -> gpui::Div {
         .flex_col()
         .gap(px(12.0))
         .p(px(18.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(p.panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(p.border))
         .rounded(px(8.0))
 }
 
-fn badge(text: &str, tone: Tone) -> gpui::Div {
-    let color = tone.color();
+fn badge(p: Palette, text: &str, tone: Tone) -> gpui::Div {
+    let color = p.tone(tone);
     div()
         .flex_shrink_0()
         .px(px(10.0))
@@ -986,7 +1379,7 @@ fn badge(text: &str, tone: Tone) -> gpui::Div {
         .child(text.to_owned())
 }
 
-fn stat_tile(label: &str, value: &str) -> gpui::Div {
+fn stat_tile(p: Palette, label: &str, value: &str) -> gpui::Div {
     div()
         .flex_1()
         .min_w(px(140.0))
@@ -994,14 +1387,14 @@ fn stat_tile(label: &str, value: &str) -> gpui::Div {
         .flex_col()
         .gap(px(4.0))
         .p(px(12.0))
-        .bg(rgb(TILE))
+        .bg(rgb(p.tile))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(p.border))
         .rounded(px(6.0))
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(label.to_owned()),
         )
         .child(
@@ -1012,7 +1405,20 @@ fn stat_tile(label: &str, value: &str) -> gpui::Div {
         )
 }
 
-fn table_cell(frac: f32, c: &Cell) -> gpui::Div {
+fn table_cell(p: Palette, frac: f32, c: &Cell) -> gpui::AnyElement {
+    let main = div().text_size(px(13.0)).child(c.main.clone());
+    let main = match &c.link {
+        Some(url) => {
+            let url = url.clone();
+            main.id(gpui::SharedString::from(url.clone()))
+                .cursor_pointer()
+                .text_color(rgb(p.accent))
+                .hover(|s| s.underline())
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .into_any_element()
+        }
+        None => main.into_any_element(),
+    };
     div()
         .w(relative(frac))
         .flex_shrink_0()
@@ -1021,15 +1427,16 @@ fn table_cell(frac: f32, c: &Cell) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(div().text_size(px(13.0)).child(c.main.clone()))
+        .child(main)
         .children(
             c.sub
                 .clone()
-                .map(|s| div().text_size(px(11.0)).text_color(rgb(MUTED)).child(s)),
+                .map(|s| div().text_size(px(11.0)).text_color(rgb(p.muted)).child(s)),
         )
+        .into_any_element()
 }
 
-fn render_table(t: &Table) -> gpui::Div {
+fn render_table(p: Palette, t: &Table) -> gpui::Div {
     let weights = |i: usize| {
         t.weights
             .get(i)
@@ -1054,7 +1461,7 @@ fn render_table(t: &Table) -> gpui::Div {
                 .flex()
                 .py(px(6.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .children(t.headers.iter().enumerate().map(|(i, h)| {
                     div()
                         .w(relative(weights(i)))
@@ -1062,7 +1469,7 @@ fn render_table(t: &Table) -> gpui::Div {
                         .min_w(px(0.0))
                         .px(px(8.0))
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .child(h.to_uppercase())
                 })),
         )
@@ -1073,16 +1480,16 @@ fn render_table(t: &Table) -> gpui::Div {
                 .flex()
                 .py(px(8.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .when(hot, |d| {
-                    d.bg(rgba((ACCENT << 8) | 0x14))
+                    d.bg(rgba((p.accent << 8) | 0x14))
                         .border_l_2()
-                        .border_color(rgb(ACCENT))
+                        .border_color(rgb(p.accent))
                 })
                 .children(
                     row.iter()
                         .enumerate()
-                        .map(|(i, c)| table_cell(weights(i), c)),
+                        .map(|(i, c)| table_cell(p, weights(i), c)),
                 )
         }))
         .when(t.rows.is_empty(), |d| {
@@ -1090,14 +1497,488 @@ fn render_table(t: &Table) -> gpui::Div {
                 div()
                     .py(px(6.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .child("Không có dữ liệu."),
             )
         })
 }
 
-fn render_section(s: &Section) -> gpui::Div {
-    card()
+fn tag_chip(p: Palette, label: &str) -> gpui::Div {
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(999.0))
+        .bg(rgba((p.accent << 8) | 0x33))
+        .text_size(px(11.0))
+        .text_color(rgb(p.text))
+        .child(label.to_owned())
+}
+
+fn rich_text(p: Palette, id: usize, runs: &[Run]) -> gpui::AnyElement {
+    let mut text = String::new();
+    let mut highlights = Vec::new();
+    let mut ranges = Vec::new();
+    let mut urls = Vec::new();
+    for run in runs {
+        let start = text.len();
+        text.push_str(&run.text);
+        let end = text.len();
+        if start == end {
+            continue;
+        }
+        let mut style = HighlightStyle::default();
+        if run.bold {
+            style.font_weight = Some(gpui::FontWeight::BOLD);
+        }
+        if run.italic {
+            style.font_style = Some(FontStyle::Italic);
+        }
+        if let Some(url) = &run.link {
+            style.color = Some(rgb(p.link).into());
+            style.underline = Some(UnderlineStyle {
+                thickness: px(1.0),
+                color: None,
+                wavy: false,
+            });
+            ranges.push(start..end);
+            urls.push(url.clone());
+        }
+        if style != HighlightStyle::default() {
+            highlights.push((start..end, style));
+        }
+    }
+    InteractiveText::new(
+        ("article-text", id),
+        StyledText::new(text).with_highlights(highlights),
+    )
+    .on_click(ranges, move |i, _, cx| cx.open_url(&urls[i]))
+    .into_any_element()
+}
+
+fn render_block(
+    p: Palette,
+    idx: usize,
+    b: &Block,
+    images: &HashMap<String, ImageState>,
+) -> gpui::AnyElement {
+    match b {
+        Block::Heading(level, t) => div()
+            .pt(px(8.0))
+            .text_size(px(match level {
+                1 => 22.0,
+                2 => 19.0,
+                3 => 17.0,
+                _ => 15.0,
+            }))
+            .font_weight(gpui::FontWeight::BOLD)
+            .child(t.clone())
+            .into_any_element(),
+        Block::Para(runs) => div()
+            .text_size(px(14.0))
+            .child(rich_text(p, idx, runs))
+            .into_any_element(),
+        Block::Item(marker, runs) => div()
+            .flex()
+            .gap(px(8.0))
+            .pl(px(10.0))
+            .text_size(px(14.0))
+            .child(
+                div()
+                    .w(px(20.0))
+                    .flex_shrink_0()
+                    .text_color(rgb(p.muted))
+                    .child(marker.clone()),
+            )
+            .child(div().flex_1().min_w(px(0.0)).child(rich_text(p, idx, runs)))
+            .into_any_element(),
+        Block::Quote(runs) => div()
+            .pl(px(12.0))
+            .border_l_2()
+            .border_color(rgb(p.accent))
+            .text_size(px(14.0))
+            .text_color(rgb(p.muted))
+            .child(rich_text(p, idx, runs))
+            .into_any_element(),
+        Block::Table(rows) => div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .border_1()
+            .border_color(rgb(p.border))
+            .rounded(px(6.0))
+            .overflow_hidden()
+            .children(rows.iter().enumerate().map(|(r, row)| {
+                div()
+                    .w_full()
+                    .flex()
+                    .when(r == 0, |d| {
+                        d.bg(rgb(p.tile)).font_weight(gpui::FontWeight::SEMIBOLD)
+                    })
+                    .when(r > 0, |d| d.border_t_1().border_color(rgb(p.border)))
+                    .children(row.iter().map(|c| {
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .px(px(10.0))
+                            .py(px(6.0))
+                            .text_size(px(13.0))
+                            .child(c.clone())
+                    }))
+            }))
+            .into_any_element(),
+        Block::Image(url) => {
+            let url = url.clone();
+            match images.get(&url) {
+                Some(ImageState::Ready(image, width)) => {
+                    return div()
+                        .id(("article-image", idx))
+                        .w_full()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child(
+                            img(image.clone())
+                                .w(px(*width))
+                                .rounded(px(6.0))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element();
+                }
+                Some(ImageState::Loading) => {
+                    return div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.muted))
+                        .child("Đang tải ảnh...")
+                        .into_any_element();
+                }
+                _ => {}
+            }
+            div()
+                .id(("article-image", idx))
+                .w_full()
+                .px(px(12.0))
+                .py(px(10.0))
+                .bg(rgb(p.tile))
+                .border_1()
+                .border_color(rgb(p.border))
+                .rounded(px(6.0))
+                .text_size(px(13.0))
+                .text_color(rgb(p.link))
+                .cursor_pointer()
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .child("Hình ảnh trong bài viết — nhấn để mở")
+                .into_any_element()
+        }
+        Block::Rule => div()
+            .w_full()
+            .h(px(1.0))
+            .bg(rgb(p.border))
+            .into_any_element(),
+    }
+}
+
+fn render_article(
+    p: Palette,
+    view: &ArticleView,
+    images: &HashMap<String, ImageState>,
+    cx: &mut Context<PortalPage>,
+) -> gpui::Stateful<gpui::Div> {
+    let url = article::article_url(&view.slug);
+    let data = view.data.as_ref();
+    let button = |id: &'static str, label: &'static str| {
+        div()
+            .id(id)
+            .px(px(12.0))
+            .py(px(6.0))
+            .rounded(px(8.0))
+            .bg(rgb(p.tile))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_size(px(13.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.border)))
+            .child(label)
+    };
+    let status = if view.loading {
+        Some(("Đang tải bài viết...".to_owned(), p.muted))
+    } else {
+        view.error.clone().map(|e| (e, p.bad))
+    };
+    div()
+        .id("portal-article")
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .font_family("Be Vietnam Pro")
+        .text_color(rgb(p.text))
+        .child(
+            card(p)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap(px(10.0))
+                        .child(button("article-back", "← Danh sách thông báo").on_click(
+                            cx.listener(|this, _, _, cx| {
+                                this.article = None;
+                                cx.notify();
+                            }),
+                        ))
+                        .child(
+                            button("article-web", "Mở trên web")
+                                .on_click(move |_, _, cx| cx.open_url(&url)),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(20.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child(data.map_or_else(|| view.title.clone(), |a| a.title.clone())),
+                )
+                .children(data.filter(|a| !a.tags.is_empty()).map(|a| {
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap(px(6.0))
+                        .children(a.tags.iter().map(|t| tag_chip(p, t)))
+                }))
+                .children(data.map(|a| {
+                    let meta = [Some(a.date.clone()), a.department.clone()]
+                        .into_iter()
+                        .flatten()
+                        .filter(|m| !m.is_empty())
+                        .collect::<Vec<_>>()
+                        .join("  ·  ");
+                    div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.muted))
+                        .child(meta)
+                }))
+                .children(status.map(|(msg, color)| {
+                    div().text_size(px(13.0)).text_color(rgb(color)).child(msg)
+                })),
+        )
+        .children(data.filter(|a| !a.blocks.is_empty()).map(|a| {
+            card(p).gap(px(10.0)).children(
+                a.blocks
+                    .iter()
+                    .enumerate()
+                    .map(|(i, b)| render_block(p, i, b, images)),
+            )
+        }))
+        .children(data.filter(|a| a.blocks.is_empty()).map(|_| {
+            card(p).child(
+                div()
+                    .text_color(rgb(p.muted))
+                    .child("Bài viết không có nội dung."),
+            )
+        }))
+}
+
+fn render_notices(
+    p: Palette,
+    feed: &NoticeFeed,
+    cx: &mut Context<PortalPage>,
+) -> gpui::Stateful<gpui::Div> {
+    let button = |id: &'static str, label: String| {
+        div()
+            .id(id)
+            .px(px(14.0))
+            .py(px(7.0))
+            .rounded(px(8.0))
+            .bg(rgb(p.tile))
+            .border_1()
+            .border_color(rgb(p.border))
+            .text_size(px(13.0))
+            .cursor_pointer()
+            .hover(|s| s.bg(rgb(p.border)))
+            .child(label)
+    };
+    let status = if feed.loading {
+        Some(("Đang tải thông báo...".to_owned(), p.muted))
+    } else if let Some(e) = &feed.error {
+        Some((e.clone(), p.bad))
+    } else {
+        Some((
+            match feed.total {
+                Some(t) => format!("Đang hiển thị {} / {t} bài", feed.items.len()),
+                None => format!("Đang hiển thị {} bài", feed.items.len()),
+            },
+            p.muted,
+        ))
+    };
+
+    let chip = |id: String, label: String, value: Option<String>, cx: &mut Context<PortalPage>| {
+        let active = feed.category == value;
+        div()
+            .id(gpui::SharedString::from(id))
+            .px(px(12.0))
+            .py(px(5.0))
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(rgb(if active { p.accent } else { p.border }))
+            .bg(rgb(if active { p.accent } else { p.tile }))
+            .text_color(rgb(if active { p.on_accent } else { p.text }))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.set_notice_category(value.clone(), cx)),
+            )
+            .child(label)
+    };
+    let mut chips = vec![chip("notice-tag-all".into(), "Tất cả".into(), None, cx)];
+    for (i, (slug, name)) in feed.chips().iter().enumerate() {
+        chips.push(chip(
+            format!("notice-tag-{i}"),
+            name.clone(),
+            Some(slug.clone()),
+            cx,
+        ));
+    }
+
+    let today = Local::now().date_naive();
+    let mut rows: Vec<gpui::AnyElement> = Vec::new();
+    let mut last_day: Option<Option<NaiveDate>> = None;
+    for (i, f) in feed.items.iter().enumerate() {
+        if last_day != Some(f.day) {
+            last_day = Some(f.day);
+            rows.push(
+                div()
+                    .pt(px(if rows.is_empty() { 0.0 } else { 8.0 }))
+                    .text_size(px(12.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(
+                        f.day
+                            .map_or_else(|| "Không rõ ngày".to_owned(), |d| day_label(d, today)),
+                    )
+                    .into_any_element(),
+            );
+        }
+        let extra = f.tags.len().saturating_sub(3);
+        let row = div()
+            .id(gpui::SharedString::from(format!("notice-{i}")))
+            .w_full()
+            .flex()
+            .items_start()
+            .justify_between()
+            .gap(px(14.0))
+            .px(px(14.0))
+            .py(px(11.0))
+            .bg(rgb(p.tile))
+            .border_1()
+            .border_color(rgb(if f.featured { p.accent } else { p.border }))
+            .rounded(px(8.0))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(0.0))
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.0))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.0))
+                            .children(f.featured.then(|| badge(p, "Nổi bật", Tone::Warn)))
+                            .child(
+                                div()
+                                    .text_size(px(14.0))
+                                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                                    .child(f.title.clone()),
+                            ),
+                    )
+                    .when(!f.tags.is_empty() || f.meta.is_some(), |d| {
+                        d.child(
+                            div()
+                                .flex()
+                                .flex_wrap()
+                                .items_center()
+                                .gap(px(6.0))
+                                .children(f.tags.iter().take(3).map(|(_, n)| tag_chip(p, n)))
+                                .children((extra > 0).then(|| tag_chip(p, &format!("+{extra}"))))
+                                .children(f.meta.clone().map(|m| {
+                                    div().text_size(px(12.0)).text_color(rgb(p.muted)).child(m)
+                                })),
+                        )
+                    }),
+            )
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_size(px(12.0))
+                    .text_color(rgb(p.muted))
+                    .child(f.time.clone()),
+            );
+        rows.push(match &f.slug {
+            Some(slug) => {
+                let (slug, title) = (slug.clone(), f.title.clone());
+                row.cursor_pointer()
+                    .hover(|s| s.bg(rgb(p.border)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.open_article(slug.clone(), title.clone(), cx)
+                    }))
+                    .into_any_element()
+            }
+            None => row.into_any_element(),
+        });
+    }
+    let more = feed.has_more() && !feed.items.is_empty();
+    let empty = !feed.loading && feed.error.is_none() && feed.items.is_empty();
+
+    div()
+        .id("portal-notices")
+        .w_full()
+        .min_w(px(0.0))
+        .flex()
+        .flex_col()
+        .gap(px(14.0))
+        .font_family("Be Vietnam Pro")
+        .text_color(rgb(p.text))
+        .child(
+            card(p)
+                .child(
+                    div()
+                        .text_size(px(20.0))
+                        .font_weight(gpui::FontWeight::BOLD)
+                        .child("Thông báo"),
+                )
+                .children(status.map(|(msg, color)| {
+                    div().text_size(px(13.0)).text_color(rgb(color)).child(msg)
+                })),
+        )
+        .child(
+            card(p)
+                .child(div().flex().flex_wrap().gap(px(8.0)).children(chips))
+                .children(rows)
+                .children(empty.then(|| {
+                    div()
+                        .text_size(px(13.0))
+                        .text_color(rgb(p.muted))
+                        .child("Không có thông báo nào.")
+                }))
+                .children(more.then(|| {
+                    div().flex().justify_center().pt(px(6.0)).child(
+                        button(
+                            "notice-more",
+                            if feed.loading {
+                                "Đang tải...".into()
+                            } else {
+                                "Tải thêm".into()
+                            },
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.load_notices(false, cx))),
+                    )
+                })),
+        )
+}
+
+fn render_section(p: Palette, s: &Section) -> gpui::Div {
+    card(p)
         .child(
             div()
                 .flex()
@@ -1110,12 +1991,12 @@ fn render_section(s: &Section) -> gpui::Div {
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(s.title.clone()),
                 )
-                .children(s.badge.as_ref().map(|(t, tone)| badge(t, *tone))),
+                .children(s.badge.as_ref().map(|(t, tone)| badge(p, t, *tone))),
         )
         .children(
             s.note
                 .clone()
-                .map(|n| div().text_size(px(13.0)).text_color(rgb(MUTED)).child(n)),
+                .map(|n| div().text_size(px(13.0)).text_color(rgb(p.muted)).child(n)),
         )
         .when(!s.stats.is_empty(), |d| {
             d.child(
@@ -1124,7 +2005,7 @@ fn render_section(s: &Section) -> gpui::Div {
                     .flex()
                     .flex_wrap()
                     .gap(px(10.0))
-                    .children(s.stats.iter().map(|(l, v)| stat_tile(l, v))),
+                    .children(s.stats.iter().map(|(l, v)| stat_tile(p, l, v))),
             )
         })
         .children(s.rows.iter().map(|(label, value)| {
@@ -1133,14 +2014,14 @@ fn render_section(s: &Section) -> gpui::Div {
                 .justify_between()
                 .gap(px(12.0))
                 .text_size(px(13.0))
-                .child(div().text_color(rgb(MUTED)).child(label.clone()))
+                .child(div().text_color(rgb(p.muted)).child(label.clone()))
                 .child(div().child(value.clone()))
         }))
         .children(
             s.tables
                 .iter()
                 .filter(|t| !t.rows.is_empty())
-                .map(render_table),
+                .map(|t| render_table(p, t)),
         )
         .children(s.items.iter().map(|fields| {
             div()
@@ -1151,20 +2032,20 @@ fn render_section(s: &Section) -> gpui::Div {
                 .gap_y(px(4.0))
                 .p(px(10.0))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .rounded(px(6.0))
                 .text_size(px(13.0))
                 .children(fields.iter().map(|(label, value)| {
                     div()
                         .flex()
                         .gap(px(6.0))
-                        .child(div().text_color(rgb(MUTED)).child(format!("{label}:")))
+                        .child(div().text_color(rgb(p.muted)).child(format!("{label}:")))
                         .child(div().child(value.clone()))
                 }))
         }))
         .when(s.is_empty(), |this| {
             this.child(
-                div().text_size(px(13.0)).text_color(rgb(MUTED)).child(
+                div().text_size(px(13.0)).text_color(rgb(p.muted)).child(
                     s.empty
                         .clone()
                         .unwrap_or_else(|| "Không có dữ liệu.".into()),
@@ -1174,11 +2055,18 @@ fn render_section(s: &Section) -> gpui::Div {
 }
 
 impl Render for PortalPage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        if let Some(view) = &self.article {
+            return render_article(p, view, &self.images, cx).into_any_element();
+        }
+        if self.tab == Tab::ThongBao {
+            return render_notices(p, &self.notices, cx).into_any_element();
+        }
         let state = self.tabs.get(&self.tab);
         let status = match state {
-            Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), MUTED)),
-            Some(s) => s.error.clone().map(|e| (e, 0xf87171)),
+            Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), p.muted)),
+            Some(s) => s.error.clone().map(|e| (e, p.bad)),
             None => None,
         };
         div()
@@ -1189,9 +2077,9 @@ impl Render for PortalPage {
             .flex_col()
             .gap(px(14.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xe4f0f4))
+            .text_color(rgb(p.text))
             .child(
-                card()
+                card(p)
                     .child(
                         div()
                             .text_size(px(20.0))
@@ -1207,8 +2095,9 @@ impl Render for PortalPage {
                     .and_then(|s| s.sections.as_ref())
                     .into_iter()
                     .flatten()
-                    .map(render_section),
+                    .map(|s| render_section(p, s)),
             )
+            .into_any_element()
     }
 }
 
@@ -1236,6 +2125,75 @@ mod tests {
             let out = sections(tab, &data);
             assert_eq!(out.is_empty(), n == 0, "{tab:?}");
         }
+    }
+
+    #[test]
+    fn palette_follows_theme_and_darkens_tones_on_light_surfaces() {
+        let mut theme = ThemeConfig::default();
+        theme.surface_background = crate::ui_config::HexColor::new(0xffffff);
+        theme.text_primary = crate::ui_config::HexColor::new(0x0f172a);
+        let light = Palette::from_theme(&theme);
+        assert_eq!((light.panel, light.text), (0xffffff, 0x0f172a));
+        assert_ne!(light.good, Palette::default().good);
+        assert_eq!(
+            Palette::default().panel,
+            ThemeConfig::default().surface_background.as_u32()
+        );
+    }
+
+    #[test]
+    fn feed_items_carry_slug_tags_day_and_reject_odd_slugs() {
+        let v = json!({"total": 40, "items": [
+            {"slug": "thong-bao-1", "title": "Nghỉ lớp A", "category_slugs": ["nghi-bu", "dhcq"], "category_names": ["Nghỉ - Bù", "ĐHCQ"], "department_name": "", "publish_date": "2026-12-18T04:56:34Z", "is_featured": true},
+            {"slug": "a/../b?x=1", "title": "Bài lạ", "category_slugs": [], "category_names": [], "publish_date": "bad"}]});
+        let (items, total) = parse_feed(&v).unwrap();
+        assert_eq!(total, Some(40));
+        assert_eq!(items[0].slug.as_deref(), Some("thong-bao-1"));
+        assert_eq!(items[0].tags[1], ("dhcq".to_owned(), "ĐHCQ".to_owned()));
+        assert!(items[0].featured && items[0].meta.is_none());
+        assert!(items[0].day.is_some() && items[0].time.len() == 5);
+        assert_eq!(items[1].slug, None);
+        assert_eq!((items[1].day, items[1].time.as_str()), (None, ""));
+        assert!(parse_feed(&json!({})).is_none());
+    }
+
+    #[test]
+    fn day_labels_are_relative_then_dated() {
+        let today = day("2026-12-18");
+        assert_eq!(day_label(today, today), "Hôm nay");
+        assert_eq!(day_label(day("2026-12-17"), today), "Hôm qua");
+        assert_eq!(day_label(day("2026-12-14"), today), "Thứ Hai, 14/12/2026");
+    }
+
+    #[test]
+    fn general_notices_chip_is_pinned_and_not_duplicated() {
+        let mut f = NoticeFeed::default();
+        f.categories = vec![
+            ("dai-hoc-chinh-quy".into(), "Đại học chính quy".into()),
+            ("thong-bao".into(), "Thông báo chung".into()),
+        ];
+        let chips = f.chips();
+        assert_eq!(
+            chips[0],
+            ("thong-bao".to_owned(), "Thông báo chung".to_owned())
+        );
+        assert_eq!(chips.iter().filter(|(s, _)| s == "thong-bao").count(), 1);
+        assert_eq!(chips.last().unwrap().0, "dai-hoc-chinh-quy");
+    }
+
+    #[test]
+    fn notice_feed_knows_when_more_pages_exist() {
+        let mut f = NoticeFeed::default();
+        f.items = vec![FeedItem::default(); 20];
+        f.total = Some(35);
+        assert!(f.has_more());
+        f.total = Some(20);
+        assert!(!f.has_more());
+        f.total = None;
+        f.last_len = 20;
+        assert!(f.has_more());
+        f.last_len = 7;
+        assert!(!f.has_more());
     }
 
     #[test]

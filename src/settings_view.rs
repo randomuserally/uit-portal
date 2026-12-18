@@ -655,6 +655,85 @@ fn render_theme_section(
             ),
     );
 
+    // Import / export / sample + how-to guide
+    let text_secondary = theme.text_secondary.as_u32();
+    let action = |id: &'static str, label: &'static str, primary: bool| {
+        let d = div()
+            .id(id)
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .cursor_pointer();
+        if primary {
+            d.bg(rgb(accent)).text_color(rgb(accent_text))
+        } else {
+            d.bg(rgb(theme.app_background.as_u32()))
+                .border_1()
+                .border_color(rgb(border))
+                .text_color(rgb(text_primary))
+        }
+        .child(label)
+    };
+    let guide = [
+        "1. Nhấn \"Tải tệp mẫu\" để lưu một tệp gói giao diện JSON, rồi mở bằng trình soạn thảo văn bản.",
+        "2. theme: các màu dạng #rrggbb (primary_accent, app_background, surface_background, border_color, text_primary, text_secondary), font_family, border_radius 0–32, surface_opacity 0.15–1.0.",
+        "3. sidebar: groups (nhóm và danh sách tab), tab_labels (tên tab tự đặt), tab_icons (biểu tượng có sẵn). dashboard: widgets của \"Trang của tôi\" cùng vị trí, kích thước.",
+        "4. Có thể chỉ giữ phần muốn đổi (ví dụ chỉ \"theme\"). Phần nào thiếu thì giữ nguyên như hiện tại.",
+        "5. Lưu tệp rồi nhấn \"Nhập gói giao diện\". Tệp sai định dạng sẽ bị từ chối kèm lỗi và không đổi gì.",
+        "6. Ảnh và biểu tượng tải từ máy (ảnh nền, icon tùy chỉnh, widget ảnh) không nằm trong gói. Cần bật chế độ thử nghiệm để gói có hiệu lực.",
+    ];
+
+    container = container.child(
+        div()
+            .p(px(18.0))
+            .rounded(px(radius))
+            .bg(rgba(theme.surface_background.with_alpha(theme.surface_opacity)))
+            .border_1()
+            .border_color(rgb(border))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(text_primary))
+                    .child("Nhập / xuất gói giao diện (theme + bố cục)"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(action("theme-import", "Nhập gói giao diện...", true).on_click(
+                        cx.listener(|this, _, _, cx| this.import_theme(cx)),
+                    ))
+                    .child(action("theme-export", "Xuất gói giao diện...", false).on_click(
+                        cx.listener(|this, _, _, cx| this.export_theme(cx)),
+                    ))
+                    .child(action("theme-sample", "Tải tệp mẫu", false).on_click(
+                        cx.listener(|this, _, _, cx| this.save_theme_sample(cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(text_secondary))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(text_primary))
+                            .child("Hướng dẫn tự tạo theme"),
+                    )
+                    .children(guide.iter().map(|line| div().child(*line))),
+            ),
+    );
+
     // Per-token color pickers
     let color_rows = ColorToken::ALL.into_iter().map(|token| {
         let current = token.get(&app.ui_config.theme);

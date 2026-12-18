@@ -30,6 +30,64 @@ pub fn surface_rgba(rgb_hex: u32) -> u32 {
     HexColor::new(rgb_hex).with_alpha(global_surface_opacity())
 }
 
+/// Theme colours the dashboard cards read at build time (same global pattern as the opacity).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeColors {
+    pub panel: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub subtle: u32,
+    pub track: u32,
+    pub input: u32,
+    pub hover: u32,
+    pub light: bool,
+}
+
+impl ThemeColors {
+    pub fn from_theme(t: &ThemeConfig) -> Self {
+        Self {
+            panel: t.surface_background.as_u32(),
+            border: t.border_color.as_u32(),
+            text: t.text_primary.as_u32(),
+            muted: t.text_secondary.as_u32(),
+            subtle: t.surface_background.blend(t.text_primary, 0.06).as_u32(),
+            track: t.surface_background.blend(t.text_primary, 0.14).as_u32(),
+            input: t.app_background.as_u32(),
+            hover: t.surface_background.blend(t.text_primary, 0.10).as_u32(),
+            light: t.surface_background.relative_luminance() > 0.4,
+        }
+    }
+
+    /// Mix the panel colour toward `hue` by `t` (a soft tinted background).
+    pub fn mix(&self, hue: u32, t: f32) -> u32 {
+        HexColor::new(self.panel).blend(HexColor::new(hue), t).as_u32()
+    }
+
+    /// `(background, foreground)` for a coloured chip/card that stays readable on this theme.
+    pub fn tint(&self, hue: u32) -> (u32, u32) {
+        let fg = if self.light {
+            HexColor::new(hue).blend(HexColor::new(0), 0.4).as_u32()
+        } else {
+            hue
+        };
+        (self.mix(hue, if self.light { 0.16 } else { 0.14 }), fg)
+    }
+}
+
+static GLOBAL_COLORS: std::sync::Mutex<Option<ThemeColors>> = std::sync::Mutex::new(None);
+
+pub fn set_global_theme(theme: &ThemeConfig) {
+    *GLOBAL_COLORS.lock().unwrap() = Some(ThemeColors::from_theme(theme));
+}
+
+pub fn theme_colors() -> ThemeColors {
+    GLOBAL_COLORS
+        .lock()
+        .unwrap()
+        .unwrap_or_else(|| ThemeColors::from_theme(&ThemeConfig::default()))
+}
+
 pub const MIN_WIDGET_WIDTH: f32 = 80.0;
 pub const MIN_WIDGET_HEIGHT: f32 = 60.0;
 pub const MIN_CANVAS_ZOOM: f32 = 0.25;
@@ -276,6 +334,113 @@ impl ThemeConfig {
     }
 }
 
+const THEME_KEYS: &[&str] = &[
+    "primary_accent",
+    "app_background",
+    "surface_background",
+    "border_color",
+    "text_primary",
+    "text_secondary",
+    "font_family",
+    "border_radius",
+    "surface_opacity",
+];
+
+/// Theme file text for export and for the downloadable sample.
+pub fn theme_to_json(theme: &ThemeConfig) -> String {
+    serde_json::to_string_pretty(theme).unwrap_or_default() + "\n"
+}
+
+/// Parses a theme file: either the bare theme object or a whole `ui_config.json` (uses its `theme`).
+/// Missing fields keep their defaults; values are clamped like the editor does.
+pub fn theme_from_json(text: &str) -> Result<ThemeConfig> {
+    let mut value: serde_json::Value =
+        serde_json::from_str(text).context("the file is not valid JSON")?;
+    if let Some(inner) = value.get("theme").filter(|v| v.is_object()) {
+        value = inner.clone();
+    }
+    let known = value
+        .as_object()
+        .is_some_and(|o| THEME_KEYS.iter().any(|k| o.contains_key(*k)));
+    if !known {
+        bail!("no theme fields found (expected e.g. `primary_accent`, `app_background`)");
+    }
+    let theme: ThemeConfig = serde_json::from_value(value).context("invalid theme value")?;
+    let mut config = UiConfig {
+        theme,
+        ..UiConfig::default()
+    };
+    config.sanitize();
+    Ok(config.theme)
+}
+
+pub const UI_PACK_FORMAT: &str = "uit-ui-pack";
+pub const UI_PACK_VERSION: u64 = 1;
+
+/// Drops everything that points at files on this machine (custom tab icons, image widgets),
+/// so a pack is portable and an imported one cannot reference foreign paths.
+fn strip_local_assets(config: &mut UiConfig) {
+    strip_sidebar_assets(&mut config.sidebar);
+    strip_dashboard_assets(&mut config.dashboard);
+}
+
+fn strip_sidebar_assets(sidebar: &mut SidebarConfig) {
+    sidebar
+        .tab_icons
+        .retain(|_, icon| matches!(icon, IconSource::Builtin(_)));
+}
+
+fn strip_dashboard_assets(dashboard: &mut CustomDashboardConfig) {
+    dashboard
+        .widgets
+        .retain(|w| !matches!(w.kind, WidgetKind::MediaCard { .. }));
+}
+
+/// "UI pack" file: theme + sidebar layout + "Trang của tôi" layout. Its keys match `ui_config.json`.
+pub fn pack_to_json(config: &UiConfig) -> String {
+    let mut c = config.clone();
+    strip_local_assets(&mut c);
+    let value = serde_json::json!({
+        "format": UI_PACK_FORMAT,
+        "version": UI_PACK_VERSION,
+        "theme": c.theme,
+        "sidebar": c.sidebar,
+        "dashboard": c.dashboard,
+    });
+    serde_json::to_string_pretty(&value).unwrap_or_default() + "\n"
+}
+
+/// Applies a pack, a whole `ui_config.json`, or a bare theme object on top of `current`.
+/// Returns the new config and the parts that were found. Nothing is changed on error.
+pub fn apply_pack_json(current: &UiConfig, text: &str) -> Result<(UiConfig, Vec<&'static str>)> {
+    let value: serde_json::Value =
+        serde_json::from_str(text).context("the file is not valid JSON")?;
+    if let Some(version) = value.get("version").and_then(|v| v.as_u64()) {
+        if version > UI_PACK_VERSION {
+            bail!("this file was made by a newer app version (pack version {version})");
+        }
+    }
+    let mut next = current.clone();
+    let mut parts = Vec::new();
+    let part = |key: &str| value.get(key).filter(|v| v.is_object()).cloned();
+    if let Some(v) = part("sidebar") {
+        next.sidebar = serde_json::from_value(v).context("invalid `sidebar` section")?;
+        strip_sidebar_assets(&mut next.sidebar);
+        parts.push("thanh bên");
+    }
+    if let Some(v) = part("dashboard") {
+        next.dashboard = serde_json::from_value(v).context("invalid `dashboard` section")?;
+        strip_dashboard_assets(&mut next.dashboard);
+        parts.push("Trang của tôi");
+    }
+    if part("theme").is_some() || parts.is_empty() {
+        next.theme = theme_from_json(text)?;
+        parts.insert(0, "theme");
+    }
+    next.sanitize();
+    Ok((next, parts))
+}
+
 pub struct ThemePreset {
     pub name: &'static str,
     pub primary_accent: u32,
@@ -460,11 +625,20 @@ impl SidebarConfig {
             });
         }
 
-        let missing: Vec<Tab> = SECTIONS
-            .iter()
-            .flat_map(|(_, tabs)| tabs.iter().copied())
-            .filter(|tab| !seen.contains(tab))
-            .collect();
+        // A tab added in a newer version goes back to its default section (at its default
+        // position) when that group still exists; otherwise it falls through to "CHUNG".
+        let mut missing: Vec<Tab> = Vec::new();
+        for (header, tabs) in SECTIONS {
+            for (index, tab) in tabs.iter().enumerate() {
+                if seen.contains(tab) {
+                    continue;
+                }
+                match self.groups.iter_mut().find(|g| g.label == *header) {
+                    Some(group) => group.tabs.insert(index.min(group.tabs.len()), *tab),
+                    None => missing.push(*tab),
+                }
+            }
+        }
 
         if !missing.is_empty() {
             self.append_to_fallback_group(missing);
@@ -1315,6 +1489,65 @@ fn fnv1a_128_hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn ui_pack_round_trips_layout_and_drops_local_assets() {
+        let mut config = UiConfig::default();
+        config.theme.primary_accent = HexColor::new(0x123456);
+        config.sidebar.rename_tab(Tab::BangDiem, "Điểm".to_owned());
+        config
+            .sidebar
+            .tab_icons
+            .insert(Tab::BangDiem, IconSource::CustomImage("a/b.png".into()));
+        config.dashboard.create_starter_widgets();
+        let before = config.dashboard.widgets.len();
+        config.dashboard.add_widget(
+            "img".into(),
+            WidgetKind::MediaCard {
+                asset_path: "x.png".into(),
+                object_fit: MediaObjectFit::default(),
+                overlay_text: None,
+            },
+        );
+        let json = pack_to_json(&config);
+        let (loaded, parts) = apply_pack_json(&UiConfig::default(), &json).unwrap();
+        assert_eq!(parts, vec!["theme", "thanh bên", "Trang của tôi"]);
+        assert_eq!(loaded.theme, config.theme);
+        assert_eq!(loaded.sidebar.tab_labels, config.sidebar.tab_labels);
+        assert!(loaded.sidebar.tab_icons.is_empty());
+        assert_eq!(loaded.dashboard.widgets.len(), before);
+        // bare theme file still works and leaves the layout alone
+        let (t, parts) = apply_pack_json(&config, &theme_to_json(&config.theme)).unwrap();
+        assert_eq!(parts, vec!["theme"]);
+        assert_eq!(t.dashboard.widgets.len(), config.dashboard.widgets.len());
+        assert_eq!(t.sidebar.tab_icons, config.sidebar.tab_icons);
+        assert!(apply_pack_json(&config, r#"{"version": 99, "theme": {}}"#).is_err());
+        assert!(apply_pack_json(&config, r#"{"sidebar": {"groups": 5}}"#).is_err());
+    }
+
+    #[test]
+    fn new_tab_returns_to_its_default_section_in_saved_layouts() {
+        let mut sidebar = SidebarConfig::default();
+        sidebar.groups = default_sidebar_groups();
+        sidebar.groups[0].tabs.retain(|t| *t != Tab::ThongBao);
+        sidebar.sanitize();
+        assert_eq!(sidebar.groups[0].tabs.first(), Some(&Tab::ThongBao));
+    }
+
+    #[test]
+    fn theme_json_round_trips_and_rejects_foreign_files() {
+        let mut theme = ThemeConfig::default();
+        theme.primary_accent = HexColor::new(0x123456);
+        assert_eq!(theme_from_json(&theme_to_json(&theme)).unwrap(), theme);
+        let wrapped = format!("{{\"theme\": {}}}", theme_to_json(&theme));
+        assert_eq!(theme_from_json(&wrapped).unwrap(), theme);
+        let partial = theme_from_json(r##"{"app_background":"#ffffff","border_radius":999}"##).unwrap();
+        assert_eq!(partial.app_background, HexColor::new(0xffffff));
+        assert_eq!(partial.border_radius, 32.0);
+        assert!(theme_from_json("{}").is_err());
+        assert!(theme_from_json("nope").is_err());
+        assert!(theme_from_json(r##"{"primary_accent":"red"}"##).is_err());
+    }
+
     use super::*;
     use std::time::{SystemTime, UNIX_EPOCH};
 

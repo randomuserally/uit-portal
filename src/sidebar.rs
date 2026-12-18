@@ -76,6 +76,7 @@ pub(crate) fn tab_icon(tab: Tab) -> Icon {
         Tab::DangKyNgoaiTru => Icon::House,
         Tab::DangKyKhamSucKhoe => Icon::HeartPulse,
         Tab::BangThong => Icon::Wifi,
+        Tab::ThongBao => Icon::Bell,
         Tab::TrangCuaToi => Icon::LayoutDashboard,
         Tab::CaiDat => Icon::Settings,
     }
@@ -1276,6 +1277,90 @@ impl SidebarApp {
             eprintln!("UIT-P Client: failed to spawn file dialog thread: {error}");
         }
         rx
+    }
+
+    /// Runs a native file dialog on its own OS thread (see `pick_and_cache_asset`).
+    fn run_dialog<T: Send + 'static>(
+        job: impl FnOnce() -> Option<T> + Send + 'static,
+    ) -> tokio::sync::oneshot::Receiver<Option<T>> {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let spawned = std::thread::Builder::new()
+            .name("uit-file-dialog".to_owned())
+            .spawn(move || {
+                let _ = tx.send(job());
+            });
+        if let Err(error) = spawned {
+            eprintln!("UIT-P Client: failed to spawn file dialog thread: {error}");
+        }
+        rx
+    }
+
+    fn save_theme_file(&mut self, title: &'static str, body: String, cx: &mut Context<Self>) {
+        let receiver = Self::run_dialog(move || {
+            let path = rfd::FileDialog::new()
+                .set_title(title)
+                .set_file_name("uit-ui-pack.json")
+                .add_filter("Theme JSON", &["json"])
+                .save_file()?;
+            Some(std::fs::write(&path, body).map(|_| path))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| match result {
+                Ok(path) => this.show_notice(format!("Đã lưu {}", path.display()), cx),
+                Err(error) => this.error_dialog.update(cx, |dialog, cx| {
+                    dialog.report(format!("Không thể lưu tệp theme: {error}"), cx)
+                }),
+            });
+        })
+        .detach();
+    }
+
+    pub(crate) fn export_theme(&mut self, cx: &mut Context<Self>) {
+        let body = crate::ui_config::pack_to_json(&self.ui_config);
+        self.save_theme_file("Xuất gói giao diện", body, cx);
+    }
+
+    pub(crate) fn save_theme_sample(&mut self, cx: &mut Context<Self>) {
+        let body = crate::ui_config::pack_to_json(&crate::ui_config::UiConfig::default());
+        self.save_theme_file("Tải tệp gói giao diện mẫu", body, cx);
+    }
+
+    pub(crate) fn import_theme(&mut self, cx: &mut Context<Self>) {
+        let receiver = Self::run_dialog(|| {
+            let path = rfd::FileDialog::new()
+                .set_title("Nhập gói giao diện")
+                .add_filter("Theme JSON", &["json"])
+                .pick_file()?;
+            Some(std::fs::read_to_string(&path))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Some(result)) = receiver.await else {
+                return;
+            };
+            let _ = this.update(cx, |this, cx| {
+                let parsed = result.map_err(anyhow::Error::from).and_then(|text| {
+                    crate::ui_config::apply_pack_json(&this.ui_config, &text)
+                });
+                match parsed {
+                    Ok((config, parts)) => {
+                        this.ui_config = config;
+                        this.persist_ui_config(cx);
+                        let mut message = format!("Đã nhập: {}.", parts.join(", "));
+                        if !this.ui_config.experimental_enabled {
+                            message.push_str(" Bật chế độ thử nghiệm để áp dụng.");
+                        }
+                        this.show_notice(message, cx);
+                    }
+                    Err(error) => this.error_dialog.update(cx, |dialog, cx| {
+                        dialog.report(format!("Không thể nhập gói giao diện: {error:#}"), cx)
+                    }),
+                }
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn pick_background_image(&mut self, cx: &mut Context<Self>) {
@@ -2579,6 +2664,7 @@ impl Render for SidebarApp {
             let dashboard_narrow = viewport_width < px(1150.0);
 
             let theme = ThemeConfig::effective(&self.ui_config);
+            crate::ui_config::set_global_theme(&theme);
             let app_bg_hex = theme.app_background;
             let bg_image = self.current_background_image();
             let bg_opacity = self.ui_config.background.opacity;
@@ -2629,6 +2715,7 @@ impl Render for SidebarApp {
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
                     Tab::CaiDat => self.settings_page(cx),
                     tab if crate::api::portal_pages::handles(tab) => {
+                        self.portal_page.update(cx, |page, _| page.set_theme(&theme));
                         self.portal_page.clone().into_any_element()
                     }
                     tab => {
