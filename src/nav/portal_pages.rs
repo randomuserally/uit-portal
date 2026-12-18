@@ -22,6 +22,7 @@ pub struct Palette {
     muted: u32,
     text: u32,
     accent: u32,
+    on_accent: u32,
     good: u32,
     warn: u32,
     bad: u32,
@@ -42,6 +43,7 @@ impl Palette {
             muted: t.text_secondary.as_u32(),
             text: t.text_primary.as_u32(),
             accent: t.primary_accent.as_u32(),
+            on_accent: t.active_text_on_accent().as_u32(),
             good,
             warn,
             bad,
@@ -117,6 +119,17 @@ fn table(headers: &[&str], weights: &[f32], rows: Vec<Vec<Cell>>) -> Table {
     }
 }
 
+/// One entry of a news-style list (announcements).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct FeedItem {
+    pub title: String,
+    pub link: Option<String>,
+    pub tags: Vec<String>,
+    pub meta: Option<String>,
+    pub date: String,
+    pub featured: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Section {
     pub title: String,
@@ -128,6 +141,7 @@ pub struct Section {
     pub tables: Vec<Table>,
     /// Arrays whose field names were unknown when the API was inspected: label/value chips.
     pub items: Vec<Vec<(String, String)>>,
+    pub feed: Vec<FeedItem>,
     /// Shown when the section has nothing else to show.
     pub empty: Option<String>,
 }
@@ -137,6 +151,7 @@ impl Section {
         self.stats.is_empty()
             && self.rows.is_empty()
             && self.items.is_empty()
+            && self.feed.is_empty()
             && self.tables.iter().all(|t| t.rows.is_empty())
     }
 }
@@ -275,43 +290,32 @@ fn announcement_sections(v: &Value) -> Vec<Section> {
             ..section("Thông báo của trường")
         }];
     };
-    let rows = items
+    let feed = items
         .iter()
         .map(|i| {
             let slug = i["slug"].as_str().unwrap_or("");
-            // Only plain slugs are turned into links, so a odd value can never alter the URL.
+            // Only plain slugs are turned into links, so an odd value can never alter the URL.
             let link = (!slug.is_empty()
                 && slug
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.%".contains(&b)))
             .then(|| format!("https://portal.uit.edu.vn/bai-viet/{slug}"));
-            let star = if i["is_featured"].as_bool() == Some(true) {
-                "★ "
-            } else {
-                ""
-            };
-            let categories = i["category_names"]
-                .as_array()
-                .map(|a| {
-                    a.iter()
-                        .filter_map(Value::as_str)
-                        .collect::<Vec<_>>()
-                        .join(" · ")
-                })
-                .filter(|c| !c.is_empty());
-            let sub = [categories, note(i, "department_name")]
-                .into_iter()
-                .flatten()
-                .collect::<Vec<_>>()
-                .join(" — ");
-            vec![
-                Cell {
-                    main: format!("{star}{}", text(&i["title"])),
-                    sub: (!sub.is_empty()).then_some(sub),
-                    link,
-                },
-                cell(when(&i["publish_date"])),
-            ]
+            FeedItem {
+                title: text(&i["title"]),
+                link,
+                tags: i["category_names"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_owned)
+                            .collect()
+                    })
+                    .unwrap_or_default(),
+                meta: note(i, "department_name"),
+                date: when(&i["publish_date"]),
+                featured: i["is_featured"].as_bool() == Some(true),
+            }
         })
         .collect();
     let mut stats = vec![];
@@ -324,7 +328,7 @@ fn announcement_sections(v: &Value) -> Vec<Section> {
     vec![Section {
         note: Some("Nhấn vào tiêu đề để mở bài viết trong trình duyệt.".into()),
         stats,
-        tables: vec![table(&["Bài viết", "Ngày đăng"], &[0.78, 0.22], rows)],
+        feed,
         empty: Some("Chưa có thông báo nào.".into()),
         ..section("Thông báo của trường")
     }]
@@ -1009,6 +1013,8 @@ pub struct PortalPage {
     tab: Tab,
     tabs: HashMap<Tab, TabState>,
     palette: Palette,
+    /// Selected category chip of the announcement feed (`None` = all).
+    tag_filter: Option<String>,
 }
 
 impl PortalPage {
@@ -1017,6 +1023,7 @@ impl PortalPage {
             tab: Tab::default(),
             tabs: HashMap::new(),
             palette: Palette::default(),
+            tag_filter: None,
         }
     }
 
@@ -1031,6 +1038,9 @@ impl PortalPage {
 
     /// Show `tab` and (re)load its data.
     pub fn show(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if self.tab != tab {
+            self.tag_filter = None;
+        }
         self.tab = tab;
         let state = self.tabs.entry(tab).or_default();
         if state.loading {
@@ -1227,6 +1237,158 @@ fn render_table(p: Palette, t: &Table) -> gpui::Div {
         })
 }
 
+fn tag_chip(p: Palette, label: &str) -> gpui::Div {
+    div()
+        .px(px(8.0))
+        .py(px(2.0))
+        .rounded(px(999.0))
+        .bg(rgba((p.accent << 8) | 0x33))
+        .text_size(px(11.0))
+        .text_color(rgb(p.text))
+        .child(label.to_owned())
+}
+
+fn render_feed(
+    p: Palette,
+    feed: &[FeedItem],
+    filter: &Option<String>,
+    cx: &mut Context<PortalPage>,
+) -> gpui::Div {
+    let mut counts: Vec<(String, usize)> = Vec::new();
+    for tag in feed.iter().flat_map(|f| &f.tags) {
+        match counts.iter_mut().find(|(t, _)| t == tag) {
+            Some((_, n)) => *n += 1,
+            None => counts.push((tag.clone(), 1)),
+        }
+    }
+    counts.sort_by(|a, b| b.1.cmp(&a.1));
+    counts.truncate(8);
+
+    let chip = |id: String, label: String, value: Option<String>, cx: &mut Context<PortalPage>| {
+        let active = *filter == value;
+        div()
+            .id(gpui::SharedString::from(id))
+            .px(px(12.0))
+            .py(px(5.0))
+            .rounded(px(999.0))
+            .border_1()
+            .border_color(rgb(if active { p.accent } else { p.border }))
+            .bg(rgb(if active { p.accent } else { p.tile }))
+            .text_color(rgb(if active { p.on_accent } else { p.text }))
+            .text_size(px(12.0))
+            .cursor_pointer()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.tag_filter = value.clone();
+                cx.notify();
+            }))
+            .child(label)
+    };
+    let mut chips = vec![chip(
+        "feed-tag-all".into(),
+        format!("Tất cả ({})", feed.len()),
+        None,
+        cx,
+    )];
+    for (i, (tag, n)) in counts.into_iter().enumerate() {
+        chips.push(chip(
+            format!("feed-tag-{i}"),
+            format!("{tag} ({n})"),
+            Some(tag),
+            cx,
+        ));
+    }
+
+    let shown: Vec<&FeedItem> = feed
+        .iter()
+        .filter(|f| filter.as_ref().is_none_or(|t| f.tags.contains(t)))
+        .collect();
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(10.0))
+        .child(div().flex().flex_wrap().gap(px(8.0)).children(chips))
+        .children(shown.into_iter().enumerate().map(|(i, f)| {
+            let row =
+                div()
+                    .id(gpui::SharedString::from(format!("feed-item-{i}")))
+                    .w_full()
+                    .flex()
+                    .items_start()
+                    .justify_between()
+                    .gap(px(14.0))
+                    .p(px(14.0))
+                    .bg(rgb(p.tile))
+                    .border_1()
+                    .border_color(rgb(if f.featured { p.accent } else { p.border }))
+                    .rounded(px(8.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w(px(0.0))
+                            .flex()
+                            .flex_col()
+                            .gap(px(6.0))
+                            .child(
+                                div()
+                                    .flex()
+                                    .items_center()
+                                    .gap(px(8.0))
+                                    .children(f.featured.then(|| badge(p, "Nổi bật", Tone::Warn)))
+                                    .child(
+                                        div()
+                                            .text_size(px(14.0))
+                                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                                            .child(f.title.clone()),
+                                    ),
+                            )
+                            .when(!f.tags.is_empty(), |d| {
+                                d.child(
+                                    div()
+                                        .flex()
+                                        .flex_wrap()
+                                        .gap(px(6.0))
+                                        .children(f.tags.iter().map(|t| tag_chip(p, t))),
+                                )
+                            })
+                            .children(f.meta.clone().map(|m| {
+                                div().text_size(px(12.0)).text_color(rgb(p.muted)).child(m)
+                            })),
+                    )
+                    .child(
+                        div()
+                            .flex_shrink_0()
+                            .text_size(px(12.0))
+                            .text_color(rgb(p.muted))
+                            .child(f.date.clone()),
+                    );
+            match &f.link {
+                Some(url) => {
+                    let url = url.clone();
+                    row.cursor_pointer()
+                        .hover(|s| s.bg(rgb(p.border)))
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .into_any_element()
+                }
+                None => row.into_any_element(),
+            }
+        }))
+        .when(shown_is_empty(feed, filter), |d| {
+            d.child(
+                div()
+                    .text_size(px(13.0))
+                    .text_color(rgb(p.muted))
+                    .child("Không có bài nào trong mục này."),
+            )
+        })
+}
+
+fn shown_is_empty(feed: &[FeedItem], filter: &Option<String>) -> bool {
+    filter
+        .as_ref()
+        .is_some_and(|t| !feed.iter().any(|f| f.tags.contains(t)))
+}
+
 fn render_section(p: Palette, s: &Section) -> gpui::Div {
     card(p)
         .child(
@@ -1305,8 +1467,9 @@ fn render_section(p: Palette, s: &Section) -> gpui::Div {
 }
 
 impl Render for PortalPage {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
+        let filter = self.tag_filter.clone();
         let state = self.tabs.get(&self.tab);
         let status = match state {
             Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), p.muted)),
@@ -1339,7 +1502,11 @@ impl Render for PortalPage {
                     .and_then(|s| s.sections.as_ref())
                     .into_iter()
                     .flatten()
-                    .map(|s| render_section(p, s)),
+                    .map(|s| {
+                        render_section(p, s).children(
+                            (!s.feed.is_empty()).then(|| render_feed(p, &s.feed, &filter, cx)),
+                        )
+                    }),
             )
     }
 }
@@ -1390,15 +1557,17 @@ mod tests {
             {"slug": "thong-bao-1", "title": "Nghỉ lớp A", "category_names": ["Nghỉ - Bù", "ĐHCQ"], "department_name": "", "publish_date": "2026-12-18T04:56:34Z", "is_featured": true},
             {"slug": "a/../b?x=1", "title": "Bài lạ", "category_names": [], "publish_date": "bad"}]});
         let s = &announcement_sections(&v)[0];
-        let rows = &s.tables[0].rows;
-        assert_eq!(rows[0][0].main, "★ Nghỉ lớp A");
-        assert_eq!(rows[0][0].sub.as_deref(), Some("Nghỉ - Bù · ĐHCQ"));
+        let f = &s.feed;
+        assert_eq!(f[0].title, "Nghỉ lớp A");
+        assert!(f[0].featured);
+        assert_eq!(f[0].tags, vec!["Nghỉ - Bù".to_owned(), "ĐHCQ".to_owned()]);
+        assert_eq!(f[0].meta, None);
         assert_eq!(
-            rows[0][0].link.as_deref(),
+            f[0].link.as_deref(),
             Some("https://portal.uit.edu.vn/bai-viet/thong-bao-1")
         );
-        assert_eq!(rows[1][0].link, None);
-        assert_eq!(rows[1][1].main, "bad");
+        assert_eq!(f[1].link, None);
+        assert_eq!(f[1].date, "bad");
         assert_eq!(s.stats[1], ("Tổng số bài".to_owned(), "40".to_owned()));
         assert!(announcement_sections(&json!({"items": []}))[0].is_empty());
         assert!(announcement_sections(&json!({}))[0].note.is_some());
