@@ -677,13 +677,14 @@ fn render_theme_section(
         .child(label)
     };
     let guide = [
-        "1. Nhấn \"Tải tệp mẫu\" để lưu một tệp theme JSON, rồi mở bằng trình soạn thảo văn bản.",
-        "2. Sửa các màu dạng #rrggbb. primary_accent: màu nhấn; app_background: nền ứng dụng; surface_background: nền thẻ; border_color: viền; text_primary / text_secondary: chữ chính / chữ phụ.",
-        "3. font_family: tên phông chữ (ví dụ Be Vietnam Pro, Arial). border_radius: bo góc, 0–32. surface_opacity: độ đục của thẻ, 0.15–1.0.",
-        "4. Lưu tệp rồi nhấn \"Nhập theme\". Trường nào bỏ trống sẽ lấy giá trị mặc định; màu sai định dạng sẽ bị từ chối kèm thông báo lỗi.",
-        "5. Cần bật chế độ thử nghiệm thì theme mới có hiệu lực. Chọn chữ và nền có độ tương phản đủ để dễ đọc.",
-        "Dùng \"Xuất theme\" để lưu theme đang dùng và chia sẻ cho người khác.",
+        "1. Nhấn \"Tải tệp mẫu\" để lưu một tệp gói giao diện JSON, rồi mở bằng trình soạn thảo văn bản.",
+        "2. theme: các màu dạng #rrggbb (primary_accent, app_background, surface_background, border_color, text_primary, text_secondary), font_family, border_radius 0–32, surface_opacity 0.15–1.0.",
+        "3. sidebar: groups (nhóm và danh sách tab), tab_labels (tên tab tự đặt), tab_icons (biểu tượng có sẵn). dashboard: widgets của \"Trang của tôi\" cùng vị trí, kích thước.",
+        "4. Có thể chỉ giữ phần muốn đổi (ví dụ chỉ \"theme\"). Phần nào thiếu thì giữ nguyên như hiện tại.",
+        "5. Lưu tệp rồi nhấn \"Nhập gói giao diện\". Tệp sai định dạng sẽ bị từ chối kèm lỗi và không đổi gì.",
+        "6. Ảnh và biểu tượng tải từ máy (ảnh nền, icon tùy chỉnh, widget ảnh) không nằm trong gói. Cần bật chế độ thử nghiệm để gói có hiệu lực.",
     ];
+
     container = container.child(
         div()
             .p(px(18.0))
@@ -699,17 +700,17 @@ fn render_theme_section(
                     .text_size(px(15.0))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(text_primary))
-                    .child("Nhập / xuất theme"),
+                    .child("Nhập / xuất gói giao diện (theme + bố cục)"),
             )
             .child(
                 div()
                     .flex()
                     .flex_wrap()
                     .gap(px(8.0))
-                    .child(action("theme-import", "Nhập theme...", true).on_click(
+                    .child(action("theme-import", "Nhập gói giao diện...", true).on_click(
                         cx.listener(|this, _, _, cx| this.import_theme(cx)),
                     ))
-                    .child(action("theme-export", "Xuất theme...", false).on_click(
+                    .child(action("theme-export", "Xuất gói giao diện...", false).on_click(
                         cx.listener(|this, _, _, cx| this.export_theme(cx)),
                     ))
                     .child(action("theme-sample", "Tải tệp mẫu", false).on_click(

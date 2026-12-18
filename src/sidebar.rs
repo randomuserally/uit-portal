@@ -1298,7 +1298,7 @@ impl SidebarApp {
         let receiver = Self::run_dialog(move || {
             let path = rfd::FileDialog::new()
                 .set_title(title)
-                .set_file_name("uit-theme.json")
+                .set_file_name("uit-ui-pack.json")
                 .add_filter("Theme JSON", &["json"])
                 .save_file()?;
             Some(std::fs::write(&path, body).map(|_| path))
@@ -1318,19 +1318,19 @@ impl SidebarApp {
     }
 
     pub(crate) fn export_theme(&mut self, cx: &mut Context<Self>) {
-        let body = crate::ui_config::theme_to_json(&self.ui_config.theme);
-        self.save_theme_file("Xuất theme", body, cx);
+        let body = crate::ui_config::pack_to_json(&self.ui_config);
+        self.save_theme_file("Xuất gói giao diện", body, cx);
     }
 
     pub(crate) fn save_theme_sample(&mut self, cx: &mut Context<Self>) {
-        let body = crate::ui_config::theme_to_json(&ThemeConfig::default());
-        self.save_theme_file("Tải tệp theme mẫu", body, cx);
+        let body = crate::ui_config::pack_to_json(&crate::ui_config::UiConfig::default());
+        self.save_theme_file("Tải tệp gói giao diện mẫu", body, cx);
     }
 
     pub(crate) fn import_theme(&mut self, cx: &mut Context<Self>) {
         let receiver = Self::run_dialog(|| {
             let path = rfd::FileDialog::new()
-                .set_title("Nhập theme")
+                .set_title("Nhập gói giao diện")
                 .add_filter("Theme JSON", &["json"])
                 .pick_file()?;
             Some(std::fs::read_to_string(&path))
@@ -1340,22 +1340,21 @@ impl SidebarApp {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                let parsed = result
-                    .map_err(anyhow::Error::from)
-                    .and_then(|text| crate::ui_config::theme_from_json(&text));
+                let parsed = result.map_err(anyhow::Error::from).and_then(|text| {
+                    crate::ui_config::apply_pack_json(&this.ui_config, &text)
+                });
                 match parsed {
-                    Ok(theme) => {
-                        this.ui_config.theme = theme;
+                    Ok((config, parts)) => {
+                        this.ui_config = config;
                         this.persist_ui_config(cx);
-                        let message = if this.ui_config.experimental_enabled {
-                            "Đã nhập theme."
-                        } else {
-                            "Đã nhập theme. Bật chế độ thử nghiệm để áp dụng."
-                        };
-                        this.show_notice(message.to_owned(), cx);
+                        let mut message = format!("Đã nhập: {}.", parts.join(", "));
+                        if !this.ui_config.experimental_enabled {
+                            message.push_str(" Bật chế độ thử nghiệm để áp dụng.");
+                        }
+                        this.show_notice(message, cx);
                     }
                     Err(error) => this.error_dialog.update(cx, |dialog, cx| {
-                        dialog.report(format!("Không thể nhập theme: {error:#}"), cx)
+                        dialog.report(format!("Không thể nhập gói giao diện: {error:#}"), cx)
                     }),
                 }
             });
