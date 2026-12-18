@@ -506,7 +506,7 @@ mod tests {
         assert!(
             error
                 .to_string()
-                .contains("UIT timetable API did not return valid JSON")
+                .contains("Lỗi JSON từ API lịch trình!")
         );
     }
 }
