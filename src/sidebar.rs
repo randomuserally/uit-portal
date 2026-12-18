@@ -76,6 +76,7 @@ pub(crate) fn tab_icon(tab: Tab) -> Icon {
         Tab::DangKyNgoaiTru => Icon::House,
         Tab::DangKyKhamSucKhoe => Icon::HeartPulse,
         Tab::BangThong => Icon::Wifi,
+        Tab::ThongBao => Icon::Bell,
         Tab::TrangCuaToi => Icon::LayoutDashboard,
         Tab::CaiDat => Icon::Settings,
     }
