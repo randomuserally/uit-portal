@@ -9,11 +9,8 @@ use lucide_static_svg::Icon;
 
 use crate::api::{auth, nms as nms_api};
 use crate::pin_menu::pinnable;
-use crate::ui_config::{PortalWidgetType, surface_rgba};
+use crate::ui_config::{PortalWidgetType, surface_rgba, theme_colors};
 
-const PANEL: u32 = 0x0f1420;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
 const REFRESH_INTERVAL: Duration = Duration::from_secs(60);
 
 pub struct NmsPage {
@@ -180,7 +177,7 @@ impl Render for NmsPage {
             .flex_col()
             .gap(px(14.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xe4f0f4))
+            .text_color(rgb(theme_colors().text))
             .child(
                 div()
                     .w_full()
@@ -197,13 +194,13 @@ impl Render for NmsPage {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .bg(rgb(PANEL))
+                            .bg(rgb(theme_colors().panel))
                             .border_1()
-                            .border_color(rgb(BORDER))
+                            .border_color(rgb(theme_colors().border))
                             .rounded(px(8.0))
                             .cursor_pointer()
                             .when(loading, |this| this.opacity(0.5))
-                            .hover(|style| style.bg(rgb(0x1b2b40)))
+                            .hover(|style| style.bg(rgb(theme_colors().hover)))
                             .on_mouse_down(
                                 MouseButton::Left,
                                 cx.listener(|this, _, _, cx| this.load(cx)),
@@ -216,7 +213,7 @@ impl Render for NmsPage {
                                     ))
                                     .w(px(18.0))
                                     .h(px(18.0))
-                                    .text_color(rgb(0xc5d7e3)),
+                                    .text_color(rgb(theme_colors().muted)),
                             ),
                     ),
             )
@@ -228,12 +225,12 @@ impl Render for NmsPage {
                     div()
                         .w_full()
                         .p(px(14.0))
-                        .bg(rgb(0x351e27))
+                        .bg(rgb(theme_colors().tint(0xef4444).0))
                         .border_1()
-                        .border_color(rgb(0x75333d))
+                        .border_color(rgb(theme_colors().mix(0xef4444, 0.4)))
                         .rounded(px(8.0))
                         .text_size(px(12.0))
-                        .text_color(rgb(0xffd5d9))
+                        .text_color(rgb(theme_colors().tint(0xf87171).1))
                         .child(error),
                 )
             })
@@ -291,12 +288,12 @@ fn message_card(message: &'static str) -> impl IntoElement {
     div()
         .w_full()
         .p(px(18.0))
-        .bg(rgb(PANEL))
+        .bg(rgb(theme_colors().panel))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(theme_colors().border))
         .rounded(px(8.0))
         .text_size(px(13.0))
-        .text_color(rgb(MUTED))
+        .text_color(rgb(theme_colors().muted))
         .child(message)
 }
 
@@ -304,9 +301,9 @@ fn card_opt(framed: bool) -> gpui::Div {
     let base = div().w_full().min_w(px(0.0)).flex().flex_col().gap(px(12.0));
     if framed {
         base.p(px(18.0))
-            .bg(rgba(surface_rgba(PANEL)))
+            .bg(rgba(surface_rgba(theme_colors().panel)))
             .border_1()
-            .border_color(rgb(BORDER))
+            .border_color(rgb(theme_colors().border))
             .rounded(px(10.0))
     } else {
         base
@@ -340,7 +337,7 @@ fn card_opt(framed: bool) -> gpui::Div {
 //                 .child(
 //                     div()
 //                         .text_size(px(12.0))
-//                         .text_color(rgb(MUTED))
+//                         .text_color(rgb(theme_colors().muted))
 //                         .child(format!(
 //                             "{}  ·  {}  ·  {}",
 //                             quota.username, quota.department, quota.email
@@ -350,7 +347,7 @@ fn card_opt(framed: bool) -> gpui::Div {
 //         .child(
 //             div()
 //                 .text_size(px(12.0))
-//                 .text_color(rgb(MUTED))
+//                 .text_color(rgb(theme_colors().muted))
 //                 .child(format!(
 //                     "Chu kỳ {}  ·  Cập nhật {}",
 //                     display_or_dash(&quota.billing_month),
@@ -415,7 +412,7 @@ pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                             div()
                                 .text_size(px(12.0))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(0x93c5fd))
+                                .text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                 .child(format!(
                                     "HẠN MỨC HÔM NAY ({})",
                                     display_or_dash(&daily.day)
@@ -437,7 +434,7 @@ pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                                     div()
                                         .text_size(px(16.0))
                                         .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(theme_colors().muted))
                                         .child(format!("/ {limit}")),
                                 ),
                         ),
@@ -448,7 +445,7 @@ pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                         .px(px(11.0))
                         .py(px(6.0))
                         .rounded(px(16.0))
-                        .bg(rgb(0x123a2a))
+                        .bg(rgb(theme_colors().tint(0x34d399).0))
                         .border_1()
                         .border_color(rgb(status_color))
                         .text_size(px(11.0))
@@ -462,7 +459,7 @@ pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                 .w_full()
                 .h(px(11.0))
                 .rounded(px(8.0))
-                .bg(rgb(0x263244))
+                .bg(rgb(theme_colors().track))
                 .overflow_hidden()
                 .child(
                     div()
@@ -482,7 +479,7 @@ pub(crate) fn render_daily_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                 .justify_between()
                 .gap(px(8.0))
                 .text_size(px(12.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(
                     div()
                         .flex_1()
@@ -530,7 +527,7 @@ pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                             div()
                                 .text_size(px(12.0))
                                 .font_weight(gpui::FontWeight::BOLD)
-                                .text_color(rgb(0x93c5fd))
+                                .text_color(rgb(theme_colors().tint(0x60a5fa).1))
                                 .child(format!(
                                     "HẠN MỨC THÁNG ({})",
                                     display_or_dash(&quota.billing_month)
@@ -552,7 +549,7 @@ pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                                     div()
                                         .text_size(px(15.0))
                                         .font_weight(gpui::FontWeight::BOLD)
-                                        .text_color(rgb(MUTED))
+                                        .text_color(rgb(theme_colors().muted))
                                         .child(format!("/ {limit}")),
                                 ),
                         ),
@@ -563,7 +560,7 @@ pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                         .px(px(11.0))
                         .py(px(6.0))
                         .rounded(px(16.0))
-                        .bg(rgb(0x123a2a))
+                        .bg(rgb(theme_colors().tint(0x34d399).0))
                         .border_1()
                         .border_color(rgb(status_color))
                         .text_size(px(11.0))
@@ -581,7 +578,7 @@ pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                 .w_full()
                 .h(px(9.0))
                 .rounded(px(8.0))
-                .bg(rgb(0x263244))
+                .bg(rgb(theme_colors().track))
                 .overflow_hidden()
                 .child(
                     div()
@@ -597,7 +594,7 @@ pub(crate) fn render_month_quota(quota: &nms_api::Quota, framed: bool) -> impl I
                 .flex_col()
                 .gap(px(5.0))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(format!(
                     "{}  ·  Tải xuống {:.2} GB  ·  Tải lên {:.2} GB",
                     remaining, quota.used_download_gb, quota.used_upload_gb
@@ -630,7 +627,7 @@ pub(crate) fn render_usage_stats(quota: &nms_api::Quota, framed: bool) -> impl I
             .child(
                 div()
                     .text_size(px(9.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme_colors().muted))
                     .child(format!("{:.2}", day.gb)),
             )
             .child(
@@ -643,7 +640,7 @@ pub(crate) fn render_usage_stats(quota: &nms_api::Quota, framed: bool) -> impl I
             .child(
                 div()
                     .text_size(px(9.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(theme_colors().muted))
                     .child(day.day.clone()),
             )
             .into_any_element()
@@ -665,7 +662,7 @@ pub(crate) fn render_usage_stats(quota: &nms_api::Quota, framed: bool) -> impl I
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(display_or_dash(&quota.billing_month)),
                 ),
         )
@@ -695,9 +692,9 @@ pub(crate) fn render_usage_stats(quota: &nms_api::Quota, framed: bool) -> impl I
                 .gap(px(5.0))
                 .pt(px(9.0))
                 .border_t_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(theme_colors().border))
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(format!(
                     "Trung bình ngày có dùng: {:.2} GB  ·  {} ngày",
                     stats.avg_gb, stats.active_days
@@ -720,12 +717,12 @@ fn stat_tile(label: &'static str, value: String) -> impl IntoElement {
         .flex_1()
         .min_w(px(0.0))
         .p(px(12.0))
-        .bg(rgb(0x141d2b))
+        .bg(rgb(theme_colors().subtle))
         .rounded(px(7.0))
         .child(
             div()
                 .text_size(px(11.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(theme_colors().muted))
                 .child(label),
         )
         .child(
@@ -742,7 +739,7 @@ pub(crate) fn render_sessions(
     framed: bool,
 ) -> impl IntoElement {
     let rows = sessions.iter().map(|session| {
-        let status_color = if session.is_active { 0x34d399 } else { MUTED };
+        let status_color = if session.is_active { 0x34d399 } else { theme_colors().muted };
         let status_label = if session.is_active {
             "Đang Online"
         } else {
@@ -768,9 +765,9 @@ pub(crate) fn render_sessions(
                             .py(px(3.0))
                             .rounded(px(12.0))
                             .bg(rgb(if session.is_active {
-                                0x123a2a
+                                theme_colors().tint(0x34d399).0
                             } else {
-                                0x1e293b
+                                theme_colors().border
                             }))
                             .text_size(px(10.0))
                             .text_color(rgb(status_color))
@@ -779,11 +776,11 @@ pub(crate) fn render_sessions(
             )
             .child(session_text_cell(session.client_ip.clone(), 130.0, false))
             .child(
-                session_text_cell(session.client_mac.clone(), 155.0, false).text_color(rgb(MUTED)),
+                session_text_cell(session.client_mac.clone(), 155.0, false).text_color(rgb(theme_colors().muted)),
             )
             .child(session_text_cell(session.ap_ssid.clone(), 185.0, false))
             .child(
-                session_text_cell(session.start_time.clone(), 165.0, false).text_color(rgb(MUTED)),
+                session_text_cell(session.start_time.clone(), 165.0, false).text_color(rgb(theme_colors().muted)),
             )
             .child(session_text_cell(session.duration.clone(), 110.0, false))
             .child(
@@ -799,13 +796,13 @@ pub(crate) fn render_sessions(
                     .text_size(px(11.0))
                     .child(
                         div()
-                            .text_color(rgb(0x34d399))
+                            .text_color(rgb(theme_colors().tint(0x34d399).1))
                             .child(format!("↓ {:.1} MB", session.download_mb)),
                     )
-                    .child(div().text_color(rgb(MUTED)).child("|"))
+                    .child(div().text_color(rgb(theme_colors().muted)).child("|"))
                     .child(
                         div()
-                            .text_color(rgb(0x94a3b8))
+                            .text_color(rgb(theme_colors().muted))
                             .child(format!("↑ {:.1} MB", session.upload_mb)),
                     ),
             )
@@ -828,13 +825,13 @@ pub(crate) fn render_sessions(
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child("Các thiết bị đang hoặc vừa truy cập mạng UIT"),
                 )
                 .child(
                     div()
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(theme_colors().muted))
                         .child(format!("{} phiên", sessions.len())),
                 ),
         )
@@ -852,9 +849,9 @@ pub(crate) fn render_sessions(
                         .child(
                             div()
                                 .flex()
-                                .bg(rgb(0x141d2b))
+                                .bg(rgb(theme_colors().subtle))
                                 .border_b_1()
-                                .border_color(rgb(BORDER))
+                                .border_color(rgb(theme_colors().border))
                                 .children([
                                     session_text_cell("TRẠNG THÁI".to_owned(), 108.0, true)
                                         .into_any_element(),
@@ -880,7 +877,7 @@ pub(crate) fn render_sessions(
                                     .items_center()
                                     .px(px(10.0))
                                     .text_size(px(12.0))
-                                    .text_color(rgb(MUTED))
+                                    .text_color(rgb(theme_colors().muted))
                                     .child("Không có phiên kết nối."),
                             )
                         })
@@ -905,7 +902,7 @@ fn session_text_cell(text: String, width: f32, header: bool) -> gpui::Div {
 
     if header {
         cell.font_weight(gpui::FontWeight::BOLD)
-            .text_color(rgb(0xb7d4df))
+            .text_color(rgb(theme_colors().text))
     } else {
         cell
     }
