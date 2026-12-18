@@ -38,4 +38,3 @@ icon = ["assets/icon.png"]
 
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
-xattr = { git = "https://github.com/ParriCode/xattr", branch = "fix/linux-enoattr" }
