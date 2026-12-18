@@ -6,17 +6,63 @@ use std::collections::HashMap;
 
 use anyhow::anyhow;
 use chrono::{Local, NaiveDate};
-use gpui::{Context, IntoElement, Render, Window, div, prelude::*, px, relative, rgb, rgba};
+use gpui::{div, prelude::*, px, relative, rgb, rgba, Context, IntoElement, Render, Window};
 use serde_json::Value;
 
 use crate::api::{auth, portal_pages};
 use crate::tabs::Tab;
+use crate::ui_config::ThemeConfig;
 
-const PANEL: u32 = 0x0f1420;
-const TILE: u32 = 0x151c2c;
-const BORDER: u32 = 0x1e293b;
-const MUTED: u32 = 0x94a3b8;
-const ACCENT: u32 = 0x38bdf8;
+/// Colours for the info cards, derived from the app theme so they follow the user's settings.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Palette {
+    panel: u32,
+    tile: u32,
+    border: u32,
+    muted: u32,
+    text: u32,
+    accent: u32,
+    good: u32,
+    warn: u32,
+    bad: u32,
+}
+
+impl Palette {
+    pub fn from_theme(t: &ThemeConfig) -> Self {
+        let light = t.surface_background.relative_luminance() > 0.4;
+        let (good, warn, bad) = if light {
+            (0x059669, 0xb45309, 0xdc2626)
+        } else {
+            (0x34d399, 0xfbbf24, 0xf87171)
+        };
+        Self {
+            panel: t.surface_background.as_u32(),
+            tile: t.surface_background.blend(t.text_primary, 0.05).as_u32(),
+            border: t.border_color.as_u32(),
+            muted: t.text_secondary.as_u32(),
+            text: t.text_primary.as_u32(),
+            accent: t.primary_accent.as_u32(),
+            good,
+            warn,
+            bad,
+        }
+    }
+
+    fn tone(&self, tone: Tone) -> u32 {
+        match tone {
+            Tone::Neutral => self.muted,
+            Tone::Good => self.good,
+            Tone::Warn => self.warn,
+            Tone::Bad => self.bad,
+        }
+    }
+}
+
+impl Default for Palette {
+    fn default() -> Self {
+        Self::from_theme(&ThemeConfig::default())
+    }
+}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum Tone {
@@ -25,17 +71,6 @@ pub enum Tone {
     Good,
     Warn,
     Bad,
-}
-
-impl Tone {
-    fn color(self) -> u32 {
-        match self {
-            Tone::Neutral => MUTED,
-            Tone::Good => 0x34d399,
-            Tone::Warn => 0xfbbf24,
-            Tone::Bad => 0xf87171,
-        }
-    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -898,6 +933,7 @@ struct TabState {
 pub struct PortalPage {
     tab: Tab,
     tabs: HashMap<Tab, TabState>,
+    palette: Palette,
 }
 
 impl PortalPage {
@@ -905,7 +941,13 @@ impl PortalPage {
         Self {
             tab: Tab::default(),
             tabs: HashMap::new(),
+            palette: Palette::default(),
         }
+    }
+
+    /// Called by the sidebar on every render; does nothing unless the theme actually changed.
+    pub fn set_theme(&mut self, theme: &ThemeConfig) {
+        self.palette = Palette::from_theme(theme);
     }
 
     pub fn is_loading(&self) -> bool {
@@ -956,7 +998,7 @@ impl PortalPage {
     }
 }
 
-fn card() -> gpui::Div {
+fn card(p: Palette) -> gpui::Div {
     div()
         .w_full()
         .min_w(px(0.0))
@@ -964,14 +1006,14 @@ fn card() -> gpui::Div {
         .flex_col()
         .gap(px(12.0))
         .p(px(18.0))
-        .bg(rgba(crate::ui_config::surface_rgba(PANEL)))
+        .bg(rgba(crate::ui_config::surface_rgba(p.panel)))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(p.border))
         .rounded(px(8.0))
 }
 
-fn badge(text: &str, tone: Tone) -> gpui::Div {
-    let color = tone.color();
+fn badge(p: Palette, text: &str, tone: Tone) -> gpui::Div {
+    let color = p.tone(tone);
     div()
         .flex_shrink_0()
         .px(px(10.0))
@@ -986,7 +1028,7 @@ fn badge(text: &str, tone: Tone) -> gpui::Div {
         .child(text.to_owned())
 }
 
-fn stat_tile(label: &str, value: &str) -> gpui::Div {
+fn stat_tile(p: Palette, label: &str, value: &str) -> gpui::Div {
     div()
         .flex_1()
         .min_w(px(140.0))
@@ -994,14 +1036,14 @@ fn stat_tile(label: &str, value: &str) -> gpui::Div {
         .flex_col()
         .gap(px(4.0))
         .p(px(12.0))
-        .bg(rgb(TILE))
+        .bg(rgb(p.tile))
         .border_1()
-        .border_color(rgb(BORDER))
+        .border_color(rgb(p.border))
         .rounded(px(6.0))
         .child(
             div()
                 .text_size(px(12.0))
-                .text_color(rgb(MUTED))
+                .text_color(rgb(p.muted))
                 .child(label.to_owned()),
         )
         .child(
@@ -1012,7 +1054,7 @@ fn stat_tile(label: &str, value: &str) -> gpui::Div {
         )
 }
 
-fn table_cell(frac: f32, c: &Cell) -> gpui::Div {
+fn table_cell(p: Palette, frac: f32, c: &Cell) -> gpui::Div {
     div()
         .w(relative(frac))
         .flex_shrink_0()
@@ -1025,11 +1067,11 @@ fn table_cell(frac: f32, c: &Cell) -> gpui::Div {
         .children(
             c.sub
                 .clone()
-                .map(|s| div().text_size(px(11.0)).text_color(rgb(MUTED)).child(s)),
+                .map(|s| div().text_size(px(11.0)).text_color(rgb(p.muted)).child(s)),
         )
 }
 
-fn render_table(t: &Table) -> gpui::Div {
+fn render_table(p: Palette, t: &Table) -> gpui::Div {
     let weights = |i: usize| {
         t.weights
             .get(i)
@@ -1054,7 +1096,7 @@ fn render_table(t: &Table) -> gpui::Div {
                 .flex()
                 .py(px(6.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .children(t.headers.iter().enumerate().map(|(i, h)| {
                     div()
                         .w(relative(weights(i)))
@@ -1062,7 +1104,7 @@ fn render_table(t: &Table) -> gpui::Div {
                         .min_w(px(0.0))
                         .px(px(8.0))
                         .text_size(px(11.0))
-                        .text_color(rgb(MUTED))
+                        .text_color(rgb(p.muted))
                         .child(h.to_uppercase())
                 })),
         )
@@ -1073,16 +1115,16 @@ fn render_table(t: &Table) -> gpui::Div {
                 .flex()
                 .py(px(8.0))
                 .border_b_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .when(hot, |d| {
-                    d.bg(rgba((ACCENT << 8) | 0x14))
+                    d.bg(rgba((p.accent << 8) | 0x14))
                         .border_l_2()
-                        .border_color(rgb(ACCENT))
+                        .border_color(rgb(p.accent))
                 })
                 .children(
                     row.iter()
                         .enumerate()
-                        .map(|(i, c)| table_cell(weights(i), c)),
+                        .map(|(i, c)| table_cell(p, weights(i), c)),
                 )
         }))
         .when(t.rows.is_empty(), |d| {
@@ -1090,14 +1132,14 @@ fn render_table(t: &Table) -> gpui::Div {
                 div()
                     .py(px(6.0))
                     .text_size(px(12.0))
-                    .text_color(rgb(MUTED))
+                    .text_color(rgb(p.muted))
                     .child("Không có dữ liệu."),
             )
         })
 }
 
-fn render_section(s: &Section) -> gpui::Div {
-    card()
+fn render_section(p: Palette, s: &Section) -> gpui::Div {
+    card(p)
         .child(
             div()
                 .flex()
@@ -1110,12 +1152,12 @@ fn render_section(s: &Section) -> gpui::Div {
                         .font_weight(gpui::FontWeight::BOLD)
                         .child(s.title.clone()),
                 )
-                .children(s.badge.as_ref().map(|(t, tone)| badge(t, *tone))),
+                .children(s.badge.as_ref().map(|(t, tone)| badge(p, t, *tone))),
         )
         .children(
             s.note
                 .clone()
-                .map(|n| div().text_size(px(13.0)).text_color(rgb(MUTED)).child(n)),
+                .map(|n| div().text_size(px(13.0)).text_color(rgb(p.muted)).child(n)),
         )
         .when(!s.stats.is_empty(), |d| {
             d.child(
@@ -1124,7 +1166,7 @@ fn render_section(s: &Section) -> gpui::Div {
                     .flex()
                     .flex_wrap()
                     .gap(px(10.0))
-                    .children(s.stats.iter().map(|(l, v)| stat_tile(l, v))),
+                    .children(s.stats.iter().map(|(l, v)| stat_tile(p, l, v))),
             )
         })
         .children(s.rows.iter().map(|(label, value)| {
@@ -1133,14 +1175,14 @@ fn render_section(s: &Section) -> gpui::Div {
                 .justify_between()
                 .gap(px(12.0))
                 .text_size(px(13.0))
-                .child(div().text_color(rgb(MUTED)).child(label.clone()))
+                .child(div().text_color(rgb(p.muted)).child(label.clone()))
                 .child(div().child(value.clone()))
         }))
         .children(
             s.tables
                 .iter()
                 .filter(|t| !t.rows.is_empty())
-                .map(render_table),
+                .map(|t| render_table(p, t)),
         )
         .children(s.items.iter().map(|fields| {
             div()
@@ -1151,20 +1193,20 @@ fn render_section(s: &Section) -> gpui::Div {
                 .gap_y(px(4.0))
                 .p(px(10.0))
                 .border_1()
-                .border_color(rgb(BORDER))
+                .border_color(rgb(p.border))
                 .rounded(px(6.0))
                 .text_size(px(13.0))
                 .children(fields.iter().map(|(label, value)| {
                     div()
                         .flex()
                         .gap(px(6.0))
-                        .child(div().text_color(rgb(MUTED)).child(format!("{label}:")))
+                        .child(div().text_color(rgb(p.muted)).child(format!("{label}:")))
                         .child(div().child(value.clone()))
                 }))
         }))
         .when(s.is_empty(), |this| {
             this.child(
-                div().text_size(px(13.0)).text_color(rgb(MUTED)).child(
+                div().text_size(px(13.0)).text_color(rgb(p.muted)).child(
                     s.empty
                         .clone()
                         .unwrap_or_else(|| "Không có dữ liệu.".into()),
@@ -1175,10 +1217,11 @@ fn render_section(s: &Section) -> gpui::Div {
 
 impl Render for PortalPage {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
         let state = self.tabs.get(&self.tab);
         let status = match state {
-            Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), MUTED)),
-            Some(s) => s.error.clone().map(|e| (e, 0xf87171)),
+            Some(s) if s.loading => Some(("Đang tải dữ liệu...".to_owned(), p.muted)),
+            Some(s) => s.error.clone().map(|e| (e, p.bad)),
             None => None,
         };
         div()
@@ -1189,9 +1232,9 @@ impl Render for PortalPage {
             .flex_col()
             .gap(px(14.0))
             .font_family("Be Vietnam Pro")
-            .text_color(rgb(0xe4f0f4))
+            .text_color(rgb(p.text))
             .child(
-                card()
+                card(p)
                     .child(
                         div()
                             .text_size(px(20.0))
@@ -1207,7 +1250,7 @@ impl Render for PortalPage {
                     .and_then(|s| s.sections.as_ref())
                     .into_iter()
                     .flatten()
-                    .map(render_section),
+                    .map(|s| render_section(p, s)),
             )
     }
 }
@@ -1236,6 +1279,20 @@ mod tests {
             let out = sections(tab, &data);
             assert_eq!(out.is_empty(), n == 0, "{tab:?}");
         }
+    }
+
+    #[test]
+    fn palette_follows_theme_and_darkens_tones_on_light_surfaces() {
+        let mut theme = ThemeConfig::default();
+        theme.surface_background = crate::ui_config::HexColor::new(0xffffff);
+        theme.text_primary = crate::ui_config::HexColor::new(0x0f172a);
+        let light = Palette::from_theme(&theme);
+        assert_eq!((light.panel, light.text), (0xffffff, 0x0f172a));
+        assert_ne!(light.good, Palette::default().good);
+        assert_eq!(
+            Palette::default().panel,
+            ThemeConfig::default().surface_background.as_u32()
+        );
     }
 
     #[test]

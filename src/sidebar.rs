@@ -2629,6 +2629,7 @@ impl Render for SidebarApp {
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
                     Tab::CaiDat => self.settings_page(cx),
                     tab if crate::api::portal_pages::handles(tab) => {
+                        self.portal_page.update(cx, |page, _| page.set_theme(&theme));
                         self.portal_page.clone().into_any_element()
                     }
                     tab => {
