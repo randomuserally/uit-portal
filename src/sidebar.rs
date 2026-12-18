@@ -20,6 +20,7 @@ use crate::components::text_input::{TextInput, TextInputEvent};
 use crate::custom_dashboard::{self, ActiveCardInput, DashboardState};
 use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
+use crate::nav::exam_schedule::ExamSchedulePage;
 use crate::nav::login::{LoginPage, release_login_image_cache};
 use crate::nav::nms::NmsPage;
 use crate::nav::profile::ProfilePage;
@@ -333,6 +334,7 @@ pub struct SidebarApp {
     pub(crate) timetable_page: Entity<TimetablePage>,
     pub(crate) conduct_score_page: Entity<ConductScorePage>,
     pub(crate) score_table_page: Entity<ScoreTablePage>,
+    pub(crate) exam_schedule_page: Entity<ExamSchedulePage>,
     pub(crate) nms_page: Entity<NmsPage>,
     pub(crate) profile_page: Entity<ProfilePage>,
     error_dialog: Entity<ErrorDialog>,
@@ -390,6 +392,7 @@ impl SidebarApp {
         let timetable_page = cx.new(TimetablePage::new);
         let conduct_score_page = cx.new(ConductScorePage::new);
         let score_table_page = cx.new(ScoreTablePage::new);
+        let exam_schedule_page = cx.new(ExamSchedulePage::new);
         let nms_page = cx.new(NmsPage::new);
         let profile_page = cx.new(ProfilePage::new);
         let error_dialog = cx.new(ErrorDialog::new);
@@ -401,6 +404,8 @@ impl SidebarApp {
         cx.observe(&conduct_score_page, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&score_table_page, |_, _, cx| cx.notify())
+            .detach();
+        cx.observe(&exam_schedule_page, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&nms_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&profile_page, |_, _, cx| cx.notify()).detach();
@@ -416,6 +421,8 @@ impl SidebarApp {
             };
             this.set_maintenance_active(auth_ready && authenticated, cx);
             if auth_ready && !authenticated {
+                this.exam_schedule_page
+                    .update(cx, |page, cx| page.clear(cx));
                 this.profile_page
                     .update(cx, |page, cx| page.reset_if_loaded(cx));
             }
@@ -550,6 +557,7 @@ impl SidebarApp {
             timetable_page,
             conduct_score_page,
             score_table_page,
+            exam_schedule_page,
             nms_page,
             profile_page,
             error_dialog,
@@ -1174,6 +1182,9 @@ impl SidebarApp {
             self.score_table_page.update(cx, |page, cx| page.load(cx));
         } else if tab == Tab::DiemRenLuyen {
             self.conduct_score_page.update(cx, |page, cx| page.load(cx));
+        } else if tab == Tab::LichThi {
+            self.exam_schedule_page
+                .update(cx, |page, cx| page.load_if_empty(cx));
         } else if tab == Tab::HoSoCaNhan {
             self.profile_page
                 .update(cx, |page, cx| page.load_if_idle(cx));
@@ -1864,6 +1875,8 @@ impl SidebarApp {
         self.conduct_score_page
             .update(cx, |page, cx| page.clear(cx));
         self.score_table_page.update(cx, |page, cx| page.clear(cx));
+        self.exam_schedule_page
+            .update(cx, |page, cx| page.clear(cx));
         self.nms_page
             .update(cx, |page, cx| page.set_active(false, cx));
         self.set_maintenance_active(false, cx);
@@ -2471,6 +2484,7 @@ impl Render for SidebarApp {
         let any_loading = self.timetable_page.read(cx).is_loading()
             || self.conduct_score_page.read(cx).is_loading()
             || self.score_table_page.read(cx).is_loading()
+            || self.exam_schedule_page.read(cx).is_loading()
             || self.nms_page.read(cx).is_loading()
             || self.profile_page.read(cx).is_loading();
         self.loading_bar.step(any_loading, window);
@@ -2617,6 +2631,7 @@ impl Render for SidebarApp {
                     Tab::ThoiKhoaBieu => self.timetable_page.clone().into_any_element(),
                     Tab::BangDiem => self.score_table_page.clone().into_any_element(),
                     Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
+                    Tab::LichThi => self.exam_schedule_page.clone().into_any_element(),
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
                     Tab::CaiDat => self.settings_page(cx),
                     tab => {

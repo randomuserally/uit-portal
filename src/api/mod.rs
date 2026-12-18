@@ -1,6 +1,8 @@
 pub mod auth;
 #[path = "conductScore.rs"]
 pub mod conduct_score;
+#[path = "examSchedule.rs"]
+pub mod exam_schedule;
 pub mod maintenance;
 pub mod nms;
 pub mod profile;
