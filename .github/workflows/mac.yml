@@ -1,5 +1,4 @@
-
-name: Build macOS
+name: Build macOS DMG
 
 on:
   workflow_dispatch:
@@ -8,72 +7,28 @@ on:
       - 'v*'
 
 jobs:
-  build:
+  build-dmg:
     runs-on: macos-latest
-
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build
-        run: cargo build --release
+      - name: Install cargo-bundle
+        run: cargo install cargo-bundle
 
-      - name: Create App Bundle
+      - name: Build .app bundle
+        run: cargo bundle --release
+
+      - name: Package DMG
         run: |
-          APP="UITClient.app"
-          mkdir -p "$APP/Contents/MacOS"
-          mkdir -p "$APP/Contents/Resources"
+          mkdir -p dmg_root
+          cp -r target/release/bundle/osx/UITClient.app dmg_root/
+          ln -s /Applications dmg_root/Applications
+          hdiutil create -volname "UITClient" -srcfolder dmg_root -ov -format UDZO UITClient.dmg
 
-          cp target/release/UITClient \
-            "$APP/Contents/MacOS/UITClient"
-
-          cat > "$APP/Contents/Info.plist" <<'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
-          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-          <plist version="1.0">
-          <dict>
-              <key>CFBundleExecutable</key>
-              <string>UITClient</string>
-
-              <key>CFBundleIdentifier</key>
-              <string>com.ajax.uitclient</string>
-
-              <key>CFBundleName</key>
-              <string>UITClient</string>
-
-              <key>CFBundlePackageType</key>
-              <string>APPL</string>
-
-              <key>CFBundleVersion</key>
-              <string>1.0.0</string>
-
-              <key>CFBundleShortVersionString</key>
-              <string>1.0.0</string>
-
-              <key>LSMinimumSystemVersion</key>
-              <string>12.0</string>
-          </dict>
-          </plist>
-          EOF
-
-          chmod +x "$APP/Contents/MacOS/UITClient"
-
-      - name: Create DMG
-        run: |
-          mkdir -p dmg
-          cp -R UITClient.app dmg/
-
-          hdiutil create \
-            -volname "UITClient" \
-            -srcfolder dmg \
-            -ov \
-            -format UDZO \
-            UITClient.dmg
-
-      - uses: actions/upload-artifact@v4
+      - name: Upload DMG
+        uses: actions/upload-artifact@v4
         with:
-          name: UITClient-macos
+          name: UITClient-macOS-dmg
           path: UITClient.dmg
