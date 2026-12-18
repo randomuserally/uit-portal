@@ -77,12 +77,14 @@ pub enum Tone {
 pub struct Cell {
     pub main: String,
     pub sub: Option<String>,
+    /// Opens in the browser when the cell is clicked.
+    pub link: Option<String>,
 }
 
 fn cell(main: impl Into<String>) -> Cell {
     Cell {
         main: main.into(),
-        sub: None,
+        ..Default::default()
     }
 }
 
@@ -90,6 +92,7 @@ fn cell2(main: impl Into<String>, sub: impl Into<String>) -> Cell {
     Cell {
         main: main.into(),
         sub: Some(sub.into()),
+        link: None,
     }
 }
 
@@ -256,118 +259,74 @@ fn kv(v: &Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
 
 // ---- Exam schedule ------------------------------------------------------------------------
 
-/// First non-empty value among `keys`.
-fn pick<'a>(item: &'a Value, keys: &[&str]) -> Option<&'a Value> {
-    keys.iter().map(|k| &item[*k]).find(|v| match v {
-        Value::Null => false,
-        Value::String(s) => !s.trim().is_empty(),
-        _ => true,
-    })
-}
-
 /// ISO timestamps become `dd/mm/yyyy HH:MM`; anything else is shown as it came.
 fn when(v: &Value) -> String {
     let raw = text(v);
-    let parsed = chrono::DateTime::parse_from_rfc3339(&raw)
-        .map(|d| d.with_timezone(&Local).naive_local())
-        .ok()
-        .or_else(|| chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S%.f").ok())
-        .or_else(|| chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S").ok());
-    parsed.map_or(raw, |d| d.format("%d/%m/%Y %H:%M").to_string())
+    chrono::DateTime::parse_from_rfc3339(&raw).map_or(raw, |d| {
+        d.with_timezone(&Local).format("%d/%m/%Y %H:%M").to_string()
+    })
 }
 
-/// `Some(true)` when the item is read, `None` when the API gives no hint.
-fn is_read(item: &Value) -> Option<bool> {
-    if let Some(b) = ["is_read", "isRead", "read", "seen"]
-        .iter()
-        .find_map(|k| item[*k].as_bool())
-    {
-        return Some(b);
-    }
-    ["read_at", "readAt"]
-        .iter()
-        .find(|k| item.get(**k).is_some())
-        .map(|k| !item[*k].is_null())
-}
-
-fn notification_list(v: &Value) -> Option<&Vec<Value>> {
-    if let Some(a) = v.as_array() {
-        return Some(a);
-    }
-    ["results", "items", "notifications", "data", "rows"]
-        .iter()
-        .find_map(|k| match &v[*k] {
-            Value::Array(a) => Some(a),
-            inner @ Value::Object(_) => notification_list(inner),
-            _ => None,
-        })
-}
-
-fn notification_sections(v: &Value) -> Vec<Section> {
-    let Some(items) = notification_list(v) else {
-        let keys = v.as_object().map_or_else(String::new, |o| {
-            o.keys().cloned().collect::<Vec<_>>().join(", ")
-        });
+/// School announcements (public list). Titles open the article in the browser.
+fn announcement_sections(v: &Value) -> Vec<Section> {
+    let Some(items) = v["items"].as_array() else {
         return vec![Section {
-            note: Some(format!(
-                "Không nhận ra cấu trúc dữ liệu thông báo (các trường: {keys})."
-            )),
-            ..section("Thông báo")
+            note: Some("Không đọc được danh sách thông báo từ cổng.".into()),
+            ..section("Thông báo của trường")
         }];
     };
-    let unread = items.iter().filter(|i| is_read(i) == Some(false)).count();
-    let has_read_flag = items.iter().any(|i| is_read(i).is_some());
     let rows = items
         .iter()
         .map(|i| {
-            let title = pick(i, &["description", "title", "subject", "heading", "name"]).map(text);
-            let body = pick(i, &["typeModule", "message", "body", "content", "text"]).map(text);
-            let (main, sub) = match (title, body) {
-                (Some(t), Some(b)) => (t, Some(b.chars().take(200).collect::<String>())),
-                (Some(t), None) => (t, None),
-                (None, b) => (b.unwrap_or_else(|| "—".into()), None),
+            let slug = i["slug"].as_str().unwrap_or("");
+            // Only plain slugs are turned into links, so a odd value can never alter the URL.
+            let link = (!slug.is_empty()
+                && slug
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_.%".contains(&b)))
+            .then(|| format!("https://portal.uit.edu.vn/bai-viet/{slug}"));
+            let star = if i["is_featured"].as_bool() == Some(true) {
+                "★ "
+            } else {
+                ""
             };
-            let time = pick(
-                i,
-                &[
-                    "createDateDisplay",
-                    "created_at",
-                    "createdAt",
-                    "time",
-                    "date",
-                ],
-            )
-            .map_or_else(|| "—".to_owned(), when);
-            let status = match is_read(i) {
-                Some(true) => "Đã đọc",
-                Some(false) => "Chưa đọc",
-                None => "—",
-            };
-            vec![Cell { main, sub }, cell(time), cell(status)]
+            let categories = i["category_names"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(Value::as_str)
+                        .collect::<Vec<_>>()
+                        .join(" · ")
+                })
+                .filter(|c| !c.is_empty());
+            let sub = [categories, note(i, "department_name")]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" — ");
+            vec![
+                Cell {
+                    main: format!("{star}{}", text(&i["title"])),
+                    sub: (!sub.is_empty()).then_some(sub),
+                    link,
+                },
+                cell(when(&i["publish_date"])),
+            ]
         })
         .collect();
-    let mut tbl = table(
-        &["Thông báo", "Thời gian", "Trạng thái"],
-        &[0.58, 0.24, 0.18],
-        rows,
-    );
-    tbl.highlight = items.iter().position(|i| is_read(i) == Some(false));
+    let mut stats = vec![];
+    if !items.is_empty() {
+        stats.push(("Đang hiển thị".to_owned(), items.len().to_string()));
+        if let Some(total) = v["total"].as_u64() {
+            stats.push(("Tổng số bài".to_owned(), total.to_string()));
+        }
+    }
     vec![Section {
-        badge: has_read_flag.then(|| {
-            if unread > 0 {
-                (format!("{unread} chưa đọc"), Tone::Warn)
-            } else {
-                ("Đã đọc hết".to_owned(), Tone::Good)
-            }
-        }),
-        stats: if items.is_empty() {
-            vec![]
-        } else {
-            vec![("Tổng số".into(), items.len().to_string())]
-        },
-        tables: vec![tbl],
-        empty: Some("Không có thông báo nào.".into()),
-        ..section("Thông báo của bạn")
+        note: Some("Nhấn vào tiêu đề để mở bài viết trong trình duyệt.".into()),
+        stats,
+        tables: vec![table(&["Bài viết", "Ngày đăng"], &[0.78, 0.22], rows)],
+        empty: Some("Chưa có thông báo nào.".into()),
+        ..section("Thông báo của trường")
     }]
 }
 
@@ -591,7 +550,7 @@ pub fn sections_at(tab: Tab, data: &[Value], today: NaiveDate) -> Vec<Section> {
         return Vec::new();
     };
     let mut out = match tab {
-        Tab::ThongBao => notification_sections(v),
+        Tab::ThongBao => announcement_sections(v),
         Tab::HoanThiVaThiLai => vec![
             Section {
                 note: note(v, "eligible.title_register"),
@@ -1170,7 +1129,20 @@ fn stat_tile(p: Palette, label: &str, value: &str) -> gpui::Div {
         )
 }
 
-fn table_cell(p: Palette, frac: f32, c: &Cell) -> gpui::Div {
+fn table_cell(p: Palette, frac: f32, c: &Cell) -> gpui::AnyElement {
+    let main = div().text_size(px(13.0)).child(c.main.clone());
+    let main = match &c.link {
+        Some(url) => {
+            let url = url.clone();
+            main.id(gpui::SharedString::from(url.clone()))
+                .cursor_pointer()
+                .text_color(rgb(p.accent))
+                .hover(|s| s.underline())
+                .on_click(move |_, _, cx| cx.open_url(&url))
+                .into_any_element()
+        }
+        None => main.into_any_element(),
+    };
     div()
         .w(relative(frac))
         .flex_shrink_0()
@@ -1179,12 +1151,13 @@ fn table_cell(p: Palette, frac: f32, c: &Cell) -> gpui::Div {
         .flex()
         .flex_col()
         .gap(px(2.0))
-        .child(div().text_size(px(13.0)).child(c.main.clone()))
+        .child(main)
         .children(
             c.sub
                 .clone()
                 .map(|s| div().text_size(px(11.0)).text_color(rgb(p.muted)).child(s)),
         )
+        .into_any_element()
 }
 
 fn render_table(p: Palette, t: &Table) -> gpui::Div {
@@ -1412,28 +1385,23 @@ mod tests {
     }
 
     #[test]
-    fn notifications_handle_wrapped_lists_read_flags_and_unknown_shapes() {
-        let v = json!({"unreadCount": 1, "results": [
-            {"id": 1, "description": "Nhắc nộp học phí", "typeModule": "Học phí", "createDateDisplay": "18/12/2026 10:00", "isRead": false},
-            {"id": 2, "title": "Đã xem", "readAt": "2026-12-17T01:00:00Z", "createdAt": "bad"}]});
-        let s = &notification_sections(&v)[0];
-        assert_eq!(s.badge, Some(("1 chưa đọc".into(), Tone::Warn)));
+    fn announcements_link_to_articles_and_reject_odd_slugs() {
+        let v = json!({"total": 40, "items": [
+            {"slug": "thong-bao-1", "title": "Nghỉ lớp A", "category_names": ["Nghỉ - Bù", "ĐHCQ"], "department_name": "", "publish_date": "2026-12-18T04:56:34Z", "is_featured": true},
+            {"slug": "a/../b?x=1", "title": "Bài lạ", "category_names": [], "publish_date": "bad"}]});
+        let s = &announcement_sections(&v)[0];
         let rows = &s.tables[0].rows;
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows[0][0].main, "★ Nghỉ lớp A");
+        assert_eq!(rows[0][0].sub.as_deref(), Some("Nghỉ - Bù · ĐHCQ"));
         assert_eq!(
-            (rows[0][0].main.as_str(), rows[0][0].sub.as_deref()),
-            ("Nhắc nộp học phí", Some("Học phí"))
+            rows[0][0].link.as_deref(),
+            Some("https://portal.uit.edu.vn/bai-viet/thong-bao-1")
         );
-        assert_eq!(rows[0][2].main, "Chưa đọc");
-        assert_eq!(
-            (rows[1][2].main.as_str(), rows[1][1].main.as_str()),
-            ("Đã đọc", "bad")
-        );
-        assert_eq!(s.tables[0].highlight, Some(0));
-        let empty = &notification_sections(&json!([]))[0];
-        assert!(empty.badge.is_none() && empty.is_empty());
-        let unknown = &notification_sections(&json!({"foo": 1, "bar": 2}))[0];
-        assert!(unknown.note.as_deref().unwrap().contains("foo"));
+        assert_eq!(rows[1][0].link, None);
+        assert_eq!(rows[1][1].main, "bad");
+        assert_eq!(s.stats[1], ("Tổng số bài".to_owned(), "40".to_owned()));
+        assert!(announcement_sections(&json!({"items": []}))[0].is_empty());
+        assert!(announcement_sections(&json!({}))[0].note.is_some());
     }
 
     #[test]

@@ -15,7 +15,7 @@ const BASE: &str = "https://portal.uit.edu.vn";
 /// Empty when the tab has no usable read-only endpoint.
 pub fn endpoints(tab: Tab) -> &'static [&'static str] {
     match tab {
-        Tab::ThongBao => &["/api/vc-nld/notifications?limit=20"],
+        Tab::ThongBao => &["/api/public/announcements?page=1&limit=30"],
         Tab::HoanThiVaThiLai => &["/api/sinh-vien/hoan-thi"],
         Tab::PhucKhaoDiem => &["/api/sinh-vien/phuc-khao"],
         Tab::GiayXacNhan => &["/api/sinh-vien/giay-xac-nhan"],
