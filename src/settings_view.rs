@@ -655,6 +655,84 @@ fn render_theme_section(
             ),
     );
 
+    // Import / export / sample + how-to guide
+    let text_secondary = theme.text_secondary.as_u32();
+    let action = |id: &'static str, label: &'static str, primary: bool| {
+        let d = div()
+            .id(id)
+            .px(px(14.0))
+            .py(px(8.0))
+            .rounded(px(8.0))
+            .text_size(px(13.0))
+            .font_weight(gpui::FontWeight::MEDIUM)
+            .cursor_pointer();
+        if primary {
+            d.bg(rgb(accent)).text_color(rgb(accent_text))
+        } else {
+            d.bg(rgb(theme.app_background.as_u32()))
+                .border_1()
+                .border_color(rgb(border))
+                .text_color(rgb(text_primary))
+        }
+        .child(label)
+    };
+    let guide = [
+        "1. Nhấn \"Tải tệp mẫu\" để lưu một tệp theme JSON, rồi mở bằng trình soạn thảo văn bản.",
+        "2. Sửa các màu dạng #rrggbb. primary_accent: màu nhấn; app_background: nền ứng dụng; surface_background: nền thẻ; border_color: viền; text_primary / text_secondary: chữ chính / chữ phụ.",
+        "3. font_family: tên phông chữ (ví dụ Be Vietnam Pro, Arial). border_radius: bo góc, 0–32. surface_opacity: độ đục của thẻ, 0.15–1.0.",
+        "4. Lưu tệp rồi nhấn \"Nhập theme\". Trường nào bỏ trống sẽ lấy giá trị mặc định; màu sai định dạng sẽ bị từ chối kèm thông báo lỗi.",
+        "5. Cần bật chế độ thử nghiệm thì theme mới có hiệu lực. Chọn chữ và nền có độ tương phản đủ để dễ đọc.",
+        "Dùng \"Xuất theme\" để lưu theme đang dùng và chia sẻ cho người khác.",
+    ];
+    container = container.child(
+        div()
+            .p(px(18.0))
+            .rounded(px(radius))
+            .bg(rgba(theme.surface_background.with_alpha(theme.surface_opacity)))
+            .border_1()
+            .border_color(rgb(border))
+            .flex()
+            .flex_col()
+            .gap(px(12.0))
+            .child(
+                div()
+                    .text_size(px(15.0))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
+                    .text_color(rgb(text_primary))
+                    .child("Nhập / xuất theme"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap(px(8.0))
+                    .child(action("theme-import", "Nhập theme...", true).on_click(
+                        cx.listener(|this, _, _, cx| this.import_theme(cx)),
+                    ))
+                    .child(action("theme-export", "Xuất theme...", false).on_click(
+                        cx.listener(|this, _, _, cx| this.export_theme(cx)),
+                    ))
+                    .child(action("theme-sample", "Tải tệp mẫu", false).on_click(
+                        cx.listener(|this, _, _, cx| this.save_theme_sample(cx)),
+                    )),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.0))
+                    .text_size(px(12.0))
+                    .text_color(rgb(text_secondary))
+                    .child(
+                        div()
+                            .font_weight(gpui::FontWeight::SEMIBOLD)
+                            .text_color(rgb(text_primary))
+                            .child("Hướng dẫn tự tạo theme"),
+                    )
+                    .children(guide.iter().map(|line| div().child(*line))),
+            ),
+    );
+
     // Per-token color pickers
     let color_rows = ColorToken::ALL.into_iter().map(|token| {
         let current = token.get(&app.ui_config.theme);
