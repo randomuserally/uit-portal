@@ -60,6 +60,74 @@ pub async fn fetch(slug: &str) -> Result<Article> {
     parse(&html)
 }
 
+const MAX_IMAGE_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Debug)]
+pub struct LoadedImage {
+    pub bytes: Vec<u8>,
+    pub format: image::ImageFormat,
+    pub width: u32,
+    pub height: u32,
+}
+
+/// Only images served by UIT itself are downloaded; anything else stays a link to the browser.
+pub fn is_uit_image_url(url: &str) -> bool {
+    reqwest::Url::parse(url).is_ok_and(|u| {
+        u.scheme() == "https"
+            && u.host_str()
+                .is_some_and(|h| h == "uit.edu.vn" || h.ends_with(".uit.edu.vn"))
+    })
+}
+
+pub async fn fetch_image(url: &str) -> Result<LoadedImage> {
+    if !is_uit_image_url(url) {
+        bail!("ảnh không thuộc cổng UIT");
+    }
+    let client = crate::api::http_client()
+        .timeout(Duration::from_secs(20))
+        .build()
+        .context("could not create the portal client")?;
+    let response = client
+        .get(url)
+        .send()
+        .await
+        .context("Không thể kết nối với máy chủ!")?;
+    if !response.status().is_success() {
+        bail!("Máy chủ UIT trả về HTTP {}", response.status());
+    }
+    if response
+        .content_length()
+        .is_some_and(|n| n as usize > MAX_IMAGE_BYTES)
+    {
+        bail!("ảnh quá lớn");
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .context("Không thể đọc ảnh từ máy chủ!")?
+        .to_vec();
+    if bytes.len() > MAX_IMAGE_BYTES {
+        bail!("ảnh quá lớn");
+    }
+    decode_info(bytes)
+}
+
+/// Format is taken from the bytes, never from the server's content type.
+fn decode_info(bytes: Vec<u8>) -> Result<LoadedImage> {
+    let format = image::guess_format(&bytes).context("không nhận ra định dạng ảnh")?;
+    let (width, height) =
+        image::ImageReader::with_format(std::io::Cursor::new(&bytes), format).into_dimensions()?;
+    if width == 0 || height == 0 {
+        bail!("ảnh rỗng");
+    }
+    Ok(LoadedImage {
+        bytes,
+        format,
+        width,
+        height,
+    })
+}
+
 fn sel(css: &str) -> Selector {
     Selector::parse(css).expect("valid selector")
 }
@@ -378,6 +446,31 @@ mod tests {
             last.iter().map(|r| r.text.as_str()).collect::<String>(),
             "Cuối bài"
         );
+    }
+
+    #[test]
+    fn only_uit_https_images_are_downloaded() {
+        assert!(is_uit_image_url("https://portal.uit.edu.vn/media/x.png"));
+        assert!(is_uit_image_url("https://uit.edu.vn/a.jpg"));
+        assert!(!is_uit_image_url("http://portal.uit.edu.vn/a.png"));
+        assert!(!is_uit_image_url(
+            "https://evil.com/portal.uit.edu.vn/a.png"
+        ));
+        assert!(!is_uit_image_url("https://uit.edu.vn.evil.com/a.png"));
+    }
+
+    #[test]
+    fn image_info_comes_from_the_bytes() {
+        let mut png = Vec::new();
+        image::DynamicImage::new_rgb8(3, 2)
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .unwrap();
+        let info = decode_info(png).unwrap();
+        assert_eq!(
+            (info.width, info.height, info.format),
+            (3, 2, image::ImageFormat::Png)
+        );
+        assert!(decode_info(b"<html>".to_vec()).is_err());
     }
 
     #[test]

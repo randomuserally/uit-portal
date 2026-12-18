@@ -3,12 +3,14 @@
 //! shared renderer draws as stat tiles, tables, key/value rows and status badges.
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use anyhow::anyhow;
 use chrono::{Local, NaiveDate};
 use gpui::{
-    div, prelude::*, px, relative, rgb, rgba, Context, FontStyle, HighlightStyle, InteractiveText,
-    IntoElement, Render, StyledText, UnderlineStyle, Window,
+    div, img, prelude::*, px, relative, rgb, rgba, Context, FontStyle, HighlightStyle, Image,
+    ImageFormat, InteractiveText, IntoElement, ObjectFit, Render, StyledText, UnderlineStyle,
+    Window,
 };
 use serde_json::Value;
 
@@ -1024,7 +1026,20 @@ pub struct PortalPage {
     /// Selected category chip of the announcement feed (`None` = all).
     tag_filter: Option<String>,
     article: Option<ArticleView>,
+    /// Downloaded article images by URL (kept until logout).
+    images: HashMap<String, ImageState>,
 }
+
+enum ImageState {
+    Loading,
+    /// Image and its display width in pixels.
+    Ready(Arc<Image>, f32),
+    Failed,
+}
+
+/// Widest an article image is drawn (it is clipped, not rescaled, in narrower windows).
+const MAX_IMAGE_WIDTH: f32 = 640.0;
+const MAX_IMAGES_PER_ARTICLE: usize = 12;
 
 struct ArticleView {
     slug: String,
@@ -1043,6 +1058,7 @@ impl PortalPage {
             palette: Palette::default(),
             tag_filter: None,
             article: None,
+            images: HashMap::new(),
         }
     }
 
@@ -1126,7 +1142,19 @@ impl PortalPage {
                 };
                 view.loading = false;
                 match result {
-                    Ok(data) => view.data = Some(data),
+                    Ok(data) => {
+                        let urls: Vec<String> = data
+                            .blocks
+                            .iter()
+                            .filter_map(|b| match b {
+                                Block::Image(u) if article::is_uit_image_url(u) => Some(u.clone()),
+                                _ => None,
+                            })
+                            .take(MAX_IMAGES_PER_ARTICLE)
+                            .collect();
+                        view.data = Some(data);
+                        this.load_images(urls, cx);
+                    }
                     Err(error) => view.error = Some(format!("{error:#}")),
                 }
                 cx.notify();
@@ -1135,9 +1163,50 @@ impl PortalPage {
         .detach();
     }
 
+    fn load_images(&mut self, urls: Vec<String>, cx: &mut Context<Self>) {
+        for url in urls {
+            if self.images.contains_key(&url) {
+                continue;
+            }
+            self.images.insert(url.clone(), ImageState::Loading);
+            let fetch_url = url.clone();
+            let receiver =
+                auth::run_on_tokio(async move { article::fetch_image(&fetch_url).await });
+            cx.spawn(async move |this, cx| {
+                let loaded = match receiver {
+                    Ok(receiver) => receiver.await.ok().and_then(Result::ok),
+                    Err(_) => None,
+                };
+                let _ = this.update(cx, |this, cx| {
+                    let state = loaded
+                        .and_then(|l| {
+                            let format = match l.format {
+                                image::ImageFormat::Png => ImageFormat::Png,
+                                image::ImageFormat::Jpeg => ImageFormat::Jpeg,
+                                image::ImageFormat::WebP => ImageFormat::Webp,
+                                image::ImageFormat::Gif => ImageFormat::Gif,
+                                image::ImageFormat::Bmp => ImageFormat::Bmp,
+                                _ => return None,
+                            };
+                            let width = (l.width as f32).min(MAX_IMAGE_WIDTH);
+                            Some(ImageState::Ready(
+                                Arc::new(Image::from_bytes(format, l.bytes)),
+                                width,
+                            ))
+                        })
+                        .unwrap_or(ImageState::Failed);
+                    this.images.insert(url, state);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
+    }
+
     pub fn clear(&mut self, cx: &mut Context<Self>) {
         self.tabs.clear();
         self.article = None;
+        self.images.clear();
         cx.notify();
     }
 }
@@ -1491,7 +1560,12 @@ fn rich_text(p: Palette, id: usize, runs: &[Run]) -> gpui::AnyElement {
     .into_any_element()
 }
 
-fn render_block(p: Palette, idx: usize, b: &Block) -> gpui::AnyElement {
+fn render_block(
+    p: Palette,
+    idx: usize,
+    b: &Block,
+    images: &HashMap<String, ImageState>,
+) -> gpui::AnyElement {
     match b {
         Block::Heading(level, t) => div()
             .pt(px(8.0))
@@ -1559,6 +1633,31 @@ fn render_block(p: Palette, idx: usize, b: &Block) -> gpui::AnyElement {
             .into_any_element(),
         Block::Image(url) => {
             let url = url.clone();
+            match images.get(&url) {
+                Some(ImageState::Ready(image, width)) => {
+                    return div()
+                        .id(("article-image", idx))
+                        .w_full()
+                        .overflow_hidden()
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| cx.open_url(&url))
+                        .child(
+                            img(image.clone())
+                                .w(px(*width))
+                                .rounded(px(6.0))
+                                .object_fit(ObjectFit::Contain),
+                        )
+                        .into_any_element();
+                }
+                Some(ImageState::Loading) => {
+                    return div()
+                        .text_size(px(12.0))
+                        .text_color(rgb(p.muted))
+                        .child("Đang tải ảnh...")
+                        .into_any_element();
+                }
+                _ => {}
+            }
             div()
                 .id(("article-image", idx))
                 .w_full()
@@ -1586,6 +1685,7 @@ fn render_block(p: Palette, idx: usize, b: &Block) -> gpui::AnyElement {
 fn render_article(
     p: Palette,
     view: &ArticleView,
+    images: &HashMap<String, ImageState>,
     cx: &mut Context<PortalPage>,
 ) -> gpui::Stateful<gpui::Div> {
     let url = article::article_url(&view.slug);
@@ -1671,7 +1771,7 @@ fn render_article(
                 a.blocks
                     .iter()
                     .enumerate()
-                    .map(|(i, b)| render_block(p, i, b)),
+                    .map(|(i, b)| render_block(p, i, b, images)),
             )
         }))
         .children(data.filter(|a| a.blocks.is_empty()).map(|_| {
@@ -1764,7 +1864,7 @@ impl Render for PortalPage {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.palette;
         if let Some(view) = &self.article {
-            return render_article(p, view, cx).into_any_element();
+            return render_article(p, view, &self.images, cx).into_any_element();
         }
         let filter = self.tag_filter.clone();
         let state = self.tabs.get(&self.tab);
