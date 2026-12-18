@@ -2,7 +2,6 @@ use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, anyhow, bail};
 use reqwest::{
-    Client,
     cookie::{CookieStore, Jar},
     header::COOKIE,
     redirect::Policy,
@@ -44,7 +43,7 @@ pub async fn verify_login_request() -> Result<u16> {
         .ok_or_else(|| anyhow!("No saved UIT credentials are available in the system keyring"))?;
     let drl_url = Url::parse(DRL_URL).context("conduct-score login URL is invalid")?;
     let jar = Arc::new(Jar::default());
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .cookie_provider(jar.clone())
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
@@ -143,7 +142,7 @@ enum ScorePageResponse {
 }
 
 async fn request_score_page(cookie: &str) -> Result<ScorePageResponse> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()

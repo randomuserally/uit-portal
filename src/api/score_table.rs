@@ -3,7 +3,7 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
-use reqwest::{Client, header::COOKIE, redirect::Policy};
+use reqwest::{header::COOKIE, redirect::Policy};
 use serde::{Deserialize, Deserializer};
 
 use crate::api::auth;
@@ -287,7 +287,7 @@ pub async fn fetch_score_table() -> Result<ScoreTableResponse> {
 }
 
 pub async fn fetch_score_table_with_cookies(cookies: &str) -> Result<ScoreTableResponse> {
-    let client = Client::builder()
+    let client = crate::api::http_client()
         .redirect(Policy::none())
         .timeout(Duration::from_secs(20))
         .build()

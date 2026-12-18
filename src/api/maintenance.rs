@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use reqwest::Client;
 use serde::Deserialize;
 
 const STATUS_URL: &str = "https://portal.uit.edu.vn/api/he-thong/trang-thai";
@@ -14,7 +13,7 @@ pub struct MaintenanceStatus {
 }
 
 pub async fn fetch_status() -> Result<MaintenanceStatus> {
-    Client::builder()
+    crate::api::http_client()
         .timeout(Duration::from_secs(10))
         .build()
         .context("could not create the portal maintenance-status client")?
