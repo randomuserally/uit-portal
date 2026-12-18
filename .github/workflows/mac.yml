@@ -1,45 +1,79 @@
-name: Build Mac DMG
 
-on: [workflow_dispatch]
+name: Build macOS
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
 
 jobs:
   build:
-    runs-on: macos-15
+    runs-on: macos-latest
+
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
 
-      - name: Build Release Binary
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Build
         run: cargo build --release
 
-      - name: Create .app Bundle and .dmg
+      - name: Create App Bundle
         run: |
-          APP_NAME="uit-portal"
-          mkdir -p "${APP_NAME}.app/Contents/MacOS"
-          cp "target/release/${APP_NAME}" "${APP_NAME}.app/Contents/MacOS/"
-          chmod +x "${APP_NAME}.app/Contents/MacOS/${APP_NAME}"
-          cat <<EOF > "${APP_NAME}.app/Contents/Info.plist"
+          APP="UITClient.app"
+          mkdir -p "$APP/Contents/MacOS"
+          mkdir -p "$APP/Contents/Resources"
+
+          cp target/release/UITClient \
+            "$APP/Contents/MacOS/UITClient"
+
+          cat > "$APP/Contents/Info.plist" <<'EOF'
           <?xml version="1.0" encoding="UTF-8"?>
-          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://apple.com">
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+          "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
           <plist version="1.0">
           <dict>
-            <key>CFBundleExecutable</key>
-            <string>${APP_NAME}</string>
-            <key>CFBundleIdentifier</key>
-            <string>com.example.${APP_NAME}</string>
-            <key>CFBundleName</key>
-            <string>${APP_NAME}</string>
-            <key>CFBundlePackageType</key>
-            <string>APPL</string>
+              <key>CFBundleExecutable</key>
+              <string>UITClient</string>
+
+              <key>CFBundleIdentifier</key>
+              <string>com.ajax.uitclient</string>
+
+              <key>CFBundleName</key>
+              <string>UITClient</string>
+
+              <key>CFBundlePackageType</key>
+              <string>APPL</string>
+
+              <key>CFBundleVersion</key>
+              <string>1.0.0</string>
+
+              <key>CFBundleShortVersionString</key>
+              <string>1.0.0</string>
+
+              <key>LSMinimumSystemVersion</key>
+              <string>12.0</string>
           </dict>
           </plist>
           EOF
-          mkdir -p dmg_stage
-          cp -R "${APP_NAME}.app" dmg_stage/
-          ln -s /Applications dmg_stage/Applications
-          hdiutil create -volname "${APP_NAME}" -srcfolder dmg_stage -ov -format UDZO "${APP_NAME}.dmg"
-      - name: Upload DMG
-        uses: actions/upload-artifact@v4
+
+          chmod +x "$APP/Contents/MacOS/UITClient"
+
+      - name: Create DMG
+        run: |
+          mkdir -p dmg
+          cp -R UITClient.app dmg/
+
+          hdiutil create \
+            -volname "UITClient" \
+            -srcfolder dmg \
+            -ov \
+            -format UDZO \
+            UITClient.dmg
+
+      - uses: actions/upload-artifact@v4
         with:
-          name: mac-dmg
-          path: uit-portal.dmg
+          name: UITClient-macos
+          path: UITClient.dmg
