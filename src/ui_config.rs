@@ -30,6 +30,43 @@ pub fn surface_rgba(rgb_hex: u32) -> u32 {
     HexColor::new(rgb_hex).with_alpha(global_surface_opacity())
 }
 
+/// Theme colours the dashboard cards read at build time (same global pattern as the opacity).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct ThemeColors {
+    pub panel: u32,
+    pub border: u32,
+    pub text: u32,
+    pub muted: u32,
+    pub subtle: u32,
+    pub track: u32,
+}
+
+impl ThemeColors {
+    pub fn from_theme(t: &ThemeConfig) -> Self {
+        Self {
+            panel: t.surface_background.as_u32(),
+            border: t.border_color.as_u32(),
+            text: t.text_primary.as_u32(),
+            muted: t.text_secondary.as_u32(),
+            subtle: t.surface_background.blend(t.text_primary, 0.06).as_u32(),
+            track: t.surface_background.blend(t.text_primary, 0.14).as_u32(),
+        }
+    }
+}
+
+static GLOBAL_COLORS: std::sync::Mutex<Option<ThemeColors>> = std::sync::Mutex::new(None);
+
+pub fn set_global_theme(theme: &ThemeConfig) {
+    *GLOBAL_COLORS.lock().unwrap() = Some(ThemeColors::from_theme(theme));
+}
+
+pub fn theme_colors() -> ThemeColors {
+    GLOBAL_COLORS
+        .lock()
+        .unwrap()
+        .unwrap_or_else(|| ThemeColors::from_theme(&ThemeConfig::default()))
+}
+
 pub const MIN_WIDGET_WIDTH: f32 = 80.0;
 pub const MIN_WIDGET_HEIGHT: f32 = 60.0;
 pub const MIN_CANVAS_ZOOM: f32 = 0.25;

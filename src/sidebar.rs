@@ -2579,6 +2579,7 @@ impl Render for SidebarApp {
             let dashboard_narrow = viewport_width < px(1150.0);
 
             let theme = ThemeConfig::effective(&self.ui_config);
+            crate::ui_config::set_global_theme(&theme);
             let app_bg_hex = theme.app_background;
             let bg_image = self.current_background_image();
             let bg_opacity = self.ui_config.background.opacity;
