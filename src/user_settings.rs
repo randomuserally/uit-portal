@@ -8,11 +8,16 @@ pub struct UserSettings {
 }
 
 fn settings_path() -> Result<PathBuf> {
-    let app_data = std::env::var_os("APPDATA")
-        .context("the Windows application data directory is unavailable")?;
-    Ok(PathBuf::from(app_data)
-        .join("UITClient")
-        .join("settings.json"))
+    let app_data = if cfg!(target_os = "macos") {
+        std::env::var_os("HOME")
+            .map(|home| PathBuf::from(home).join("Library/Application Support"))
+            .context("the home directory is unavailable")?
+    } else {
+        std::env::var_os("APPDATA")
+            .map(PathBuf::from)
+            .context("the Windows application data directory is unavailable")?
+    };
+    Ok(app_data.join("UITClient").join("settings.json"))
 }
 
 pub fn load() -> Result<UserSettings> {
