@@ -18,9 +18,20 @@ anyhow = "1"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 scraper = "0.22"
 url = "2"
-keyring = { version = "3", features = ["windows-native"] }
+keyring = "3"
 lucide-static-svg = "1.89.0"
 rfd = "0.15"
 
+[target.'cfg(target_os = "windows")'.dependencies]
+keyring = { version = "3", features = ["windows-native"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+keyring = { version = "3", features = ["apple-native"] }
+
 [target.'cfg(target_os = "windows")'.build-dependencies]
 winres = "0.1.12"
+
+[package.metadata.bundle]
+name = "UITClient"
+identifier = "xyz.theajax.uitclient"
+icon = ["assets/icon.png"]
