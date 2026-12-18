@@ -22,6 +22,7 @@ use crate::nav::conduct_score::ConductScorePage;
 use crate::nav::dashboard::dashboard;
 use crate::nav::login::{LoginPage, release_login_image_cache};
 use crate::nav::nms::NmsPage;
+use crate::nav::portal_pages::PortalPage;
 use crate::nav::profile::ProfilePage;
 use crate::nav::score_table::ScoreTablePage;
 use crate::nav::timetable::TimetablePage;
@@ -334,6 +335,7 @@ pub struct SidebarApp {
     pub(crate) conduct_score_page: Entity<ConductScorePage>,
     pub(crate) score_table_page: Entity<ScoreTablePage>,
     pub(crate) nms_page: Entity<NmsPage>,
+    pub(crate) portal_page: Entity<PortalPage>,
     pub(crate) profile_page: Entity<ProfilePage>,
     error_dialog: Entity<ErrorDialog>,
     last_login_error_sequence: u64,
@@ -391,6 +393,7 @@ impl SidebarApp {
         let conduct_score_page = cx.new(ConductScorePage::new);
         let score_table_page = cx.new(ScoreTablePage::new);
         let nms_page = cx.new(NmsPage::new);
+        let portal_page = cx.new(PortalPage::new);
         let profile_page = cx.new(ProfilePage::new);
         let error_dialog = cx.new(ErrorDialog::new);
         if let Some(error) = config_error {
@@ -403,6 +406,7 @@ impl SidebarApp {
         cx.observe(&score_table_page, |_, _, cx| cx.notify())
             .detach();
         cx.observe(&nms_page, |_, _, cx| cx.notify()).detach();
+        cx.observe(&portal_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&profile_page, |_, _, cx| cx.notify()).detach();
         cx.observe(&login_page, |this, login_page, cx| {
             let (auth_ready, authenticated, reported_error) = {
@@ -551,6 +555,7 @@ impl SidebarApp {
             conduct_score_page,
             score_table_page,
             nms_page,
+            portal_page,
             profile_page,
             error_dialog,
             last_login_error_sequence: 0,
@@ -1177,6 +1182,8 @@ impl SidebarApp {
         } else if tab == Tab::HoSoCaNhan {
             self.profile_page
                 .update(cx, |page, cx| page.load_if_idle(cx));
+        } else if crate::api::portal_pages::handles(tab) {
+            self.portal_page.update(cx, |page, cx| page.show(tab, cx));
         }
         if tab == Tab::BangThong {
             self.nms_page
@@ -1864,6 +1871,7 @@ impl SidebarApp {
         self.conduct_score_page
             .update(cx, |page, cx| page.clear(cx));
         self.score_table_page.update(cx, |page, cx| page.clear(cx));
+        self.portal_page.update(cx, |page, cx| page.clear(cx));
         self.nms_page
             .update(cx, |page, cx| page.set_active(false, cx));
         self.set_maintenance_active(false, cx);
@@ -2472,6 +2480,7 @@ impl Render for SidebarApp {
             || self.conduct_score_page.read(cx).is_loading()
             || self.score_table_page.read(cx).is_loading()
             || self.nms_page.read(cx).is_loading()
+            || self.portal_page.read(cx).is_loading()
             || self.profile_page.read(cx).is_loading();
         self.loading_bar.step(any_loading, window);
 
@@ -2619,6 +2628,9 @@ impl Render for SidebarApp {
                     Tab::DiemRenLuyen => self.conduct_score_page.clone().into_any_element(),
                     Tab::BangThong => self.nms_page.clone().into_any_element(),
                     Tab::CaiDat => self.settings_page(cx),
+                    tab if crate::api::portal_pages::handles(tab) => {
+                        self.portal_page.clone().into_any_element()
+                    }
                     tab => {
                         let label = if experimental {
                             self.ui_config.sidebar.display_label(tab)
