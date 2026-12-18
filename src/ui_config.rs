@@ -625,11 +625,20 @@ impl SidebarConfig {
             });
         }
 
-        let missing: Vec<Tab> = SECTIONS
-            .iter()
-            .flat_map(|(_, tabs)| tabs.iter().copied())
-            .filter(|tab| !seen.contains(tab))
-            .collect();
+        // A tab added in a newer version goes back to its default section (at its default
+        // position) when that group still exists; otherwise it falls through to "CHUNG".
+        let mut missing: Vec<Tab> = Vec::new();
+        for (header, tabs) in SECTIONS {
+            for (index, tab) in tabs.iter().enumerate() {
+                if seen.contains(tab) {
+                    continue;
+                }
+                match self.groups.iter_mut().find(|g| g.label == *header) {
+                    Some(group) => group.tabs.insert(index.min(group.tabs.len()), *tab),
+                    None => missing.push(*tab),
+                }
+            }
+        }
 
         if !missing.is_empty() {
             self.append_to_fallback_group(missing);
@@ -1513,6 +1522,15 @@ mod tests {
         assert_eq!(t.sidebar.tab_icons, config.sidebar.tab_icons);
         assert!(apply_pack_json(&config, r#"{"version": 99, "theme": {}}"#).is_err());
         assert!(apply_pack_json(&config, r#"{"sidebar": {"groups": 5}}"#).is_err());
+    }
+
+    #[test]
+    fn new_tab_returns_to_its_default_section_in_saved_layouts() {
+        let mut sidebar = SidebarConfig::default();
+        sidebar.groups = default_sidebar_groups();
+        sidebar.groups[0].tabs.retain(|t| *t != Tab::ThongBao);
+        sidebar.sanitize();
+        assert_eq!(sidebar.groups[0].tabs.first(), Some(&Tab::ThongBao));
     }
 
     #[test]

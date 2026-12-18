@@ -256,6 +256,123 @@ fn kv(v: &Value, fields: &[(&str, &str)]) -> Vec<(String, String)> {
 
 // ---- Exam schedule ------------------------------------------------------------------------
 
+/// First non-empty value among `keys`.
+fn pick<'a>(item: &'a Value, keys: &[&str]) -> Option<&'a Value> {
+    keys.iter().map(|k| &item[*k]).find(|v| match v {
+        Value::Null => false,
+        Value::String(s) => !s.trim().is_empty(),
+        _ => true,
+    })
+}
+
+/// ISO timestamps become `dd/mm/yyyy HH:MM`; anything else is shown as it came.
+fn when(v: &Value) -> String {
+    let raw = text(v);
+    let parsed = chrono::DateTime::parse_from_rfc3339(&raw)
+        .map(|d| d.with_timezone(&Local).naive_local())
+        .ok()
+        .or_else(|| chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%dT%H:%M:%S%.f").ok())
+        .or_else(|| chrono::NaiveDateTime::parse_from_str(&raw, "%Y-%m-%d %H:%M:%S").ok());
+    parsed.map_or(raw, |d| d.format("%d/%m/%Y %H:%M").to_string())
+}
+
+/// `Some(true)` when the item is read, `None` when the API gives no hint.
+fn is_read(item: &Value) -> Option<bool> {
+    if let Some(b) = ["is_read", "isRead", "read", "seen"]
+        .iter()
+        .find_map(|k| item[*k].as_bool())
+    {
+        return Some(b);
+    }
+    ["read_at", "readAt"]
+        .iter()
+        .find(|k| item.get(**k).is_some())
+        .map(|k| !item[*k].is_null())
+}
+
+fn notification_list(v: &Value) -> Option<&Vec<Value>> {
+    if let Some(a) = v.as_array() {
+        return Some(a);
+    }
+    ["items", "notifications", "data", "results", "rows"]
+        .iter()
+        .find_map(|k| match &v[*k] {
+            Value::Array(a) => Some(a),
+            inner @ Value::Object(_) => notification_list(inner),
+            _ => None,
+        })
+}
+
+fn notification_sections(v: &Value) -> Vec<Section> {
+    let Some(items) = notification_list(v) else {
+        let keys = v.as_object().map_or_else(String::new, |o| {
+            o.keys().cloned().collect::<Vec<_>>().join(", ")
+        });
+        return vec![Section {
+            note: Some(format!(
+                "Không nhận ra cấu trúc dữ liệu thông báo (các trường: {keys})."
+            )),
+            ..section("Thông báo")
+        }];
+    };
+    let unread = items.iter().filter(|i| is_read(i) == Some(false)).count();
+    let has_read_flag = items.iter().any(|i| is_read(i).is_some());
+    let rows = items
+        .iter()
+        .map(|i| {
+            let title = pick(i, &["title", "subject", "heading", "name"]).map(text);
+            let body = pick(i, &["message", "body", "content", "description", "text"]).map(text);
+            let (main, sub) = match (title, body) {
+                (Some(t), Some(b)) => (t, Some(b.chars().take(200).collect::<String>())),
+                (Some(t), None) => (t, None),
+                (None, b) => (b.unwrap_or_else(|| "—".into()), None),
+            };
+            let time = pick(
+                i,
+                &[
+                    "created_at",
+                    "createdAt",
+                    "time",
+                    "sent_at",
+                    "sentAt",
+                    "date",
+                    "publish_date",
+                ],
+            )
+            .map_or_else(|| "—".to_owned(), when);
+            let status = match is_read(i) {
+                Some(true) => "Đã đọc",
+                Some(false) => "Chưa đọc",
+                None => "—",
+            };
+            vec![Cell { main, sub }, cell(time), cell(status)]
+        })
+        .collect();
+    let mut tbl = table(
+        &["Thông báo", "Thời gian", "Trạng thái"],
+        &[0.58, 0.24, 0.18],
+        rows,
+    );
+    tbl.highlight = items.iter().position(|i| is_read(i) == Some(false));
+    vec![Section {
+        badge: has_read_flag.then(|| {
+            if unread > 0 {
+                (format!("{unread} chưa đọc"), Tone::Warn)
+            } else {
+                ("Đã đọc hết".to_owned(), Tone::Good)
+            }
+        }),
+        stats: if items.is_empty() {
+            vec![]
+        } else {
+            vec![("Tổng số".into(), items.len().to_string())]
+        },
+        tables: vec![tbl],
+        empty: Some("Không có thông báo nào.".into()),
+        ..section("Thông báo của bạn")
+    }]
+}
+
 fn exam_kind(code: &str) -> String {
     match code {
         "final_term" => "Cuối kỳ",
@@ -476,6 +593,7 @@ pub fn sections_at(tab: Tab, data: &[Value], today: NaiveDate) -> Vec<Section> {
         return Vec::new();
     };
     let mut out = match tab {
+        Tab::ThongBao => notification_sections(v),
         Tab::HoanThiVaThiLai => vec![
             Section {
                 note: note(v, "eligible.title_register"),
@@ -1293,6 +1411,31 @@ mod tests {
             Palette::default().panel,
             ThemeConfig::default().surface_background.as_u32()
         );
+    }
+
+    #[test]
+    fn notifications_handle_wrapped_lists_read_flags_and_unknown_shapes() {
+        let v = json!({"data": {"items": [
+            {"id": 1, "title": "Nhắc nộp học phí", "message": "Hạn 20/12", "created_at": "2026-12-18T03:00:00Z", "is_read": false},
+            {"id": 2, "subject": "Đã xem", "readAt": "2026-12-17T01:00:00Z", "createdAt": "bad"}]}});
+        let s = &notification_sections(&v)[0];
+        assert_eq!(s.badge, Some(("1 chưa đọc".into(), Tone::Warn)));
+        let rows = &s.tables[0].rows;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            (rows[0][0].main.as_str(), rows[0][0].sub.as_deref()),
+            ("Nhắc nộp học phí", Some("Hạn 20/12"))
+        );
+        assert_eq!(rows[0][2].main, "Chưa đọc");
+        assert_eq!(
+            (rows[1][2].main.as_str(), rows[1][1].main.as_str()),
+            ("Đã đọc", "bad")
+        );
+        assert_eq!(s.tables[0].highlight, Some(0));
+        let empty = &notification_sections(&json!([]))[0];
+        assert!(empty.badge.is_none() && empty.is_empty());
+        let unknown = &notification_sections(&json!({"foo": 1, "bar": 2}))[0];
+        assert!(unknown.note.as_deref().unwrap().contains("foo"));
     }
 
     #[test]
